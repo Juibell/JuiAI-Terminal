@@ -1,4 +1,4 @@
-﻿param([switch]$UiSmoke)
+﻿param([switch]$UiSmoke, [switch]$Midi)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Launcher-Language.ps1')
@@ -40,6 +40,7 @@ namespace JuiAI
 
 $directory = Split-Path -Parent $app
 $arguments = if ($UiSmoke) { '--ui-smoke' } else { '' }
+if ($Midi) { $arguments = ($arguments + ' --midi').Trim() }
 if ([JuiAI.LauncherPackageIdentity]::IsPackaged()) {
     # Launch from Explorer so the unpackaged WinUI app has its own resource context.
     $shell = New-Object -ComObject Shell.Application

@@ -5,7 +5,10 @@
 .env.*
 !.env.example
 *.sqlite*
-/02_Models/
+/02_Models/*
+!/02_Models/Dettato/
+/02_Models/Dettato/*
+!/02_Models/Dettato/Install-Dettato.ps1
 /03_TTS/
 /04_ASR/
 /12_Logs/

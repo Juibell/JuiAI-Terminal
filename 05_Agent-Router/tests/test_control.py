@@ -68,7 +68,11 @@ def client(center, monkeypatch):
     )
 
 
-def test_public_first_start_has_no_placeholder_models(tmp_path):
+def test_public_first_start_has_no_placeholder_models(tmp_path, monkeypatch):
+    from jui import control_store
+
+    settings = {**control_store.load_settings(), "local_presets": []}
+    monkeypatch.setattr(control_store, "load_settings", lambda: settings)
     store = ControlStore(tmp_path, Library(tmp_path, tmp_path), MemoryVault())
     assert store.list("provider") == []
     assert store.list("model") == []

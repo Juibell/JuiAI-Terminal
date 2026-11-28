@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .command_worker import own_windows_job
-from .config import ROOT, child_environment
+from .config import ROOT, child_environment, load_settings
 from .control_api import control
 from .language import localize_error
 
@@ -25,7 +25,7 @@ PYTHON = DIRECTORY / ".venv/Scripts/python.exe"
 INWORLD = DIRECTORY / "isolate.py"
 WEIGHTS = DIRECTORY / "weights/denoiser.safetensors"
 UVR = DIRECTORY / "uvr_separate.py"
-UVR_ROOT = Path(os.environ.get("JUI_UVR_ROOT", ROOT / "integrations/uvr"))
+UVR_ROOT = Path(os.environ.get("JUI_UVR_ROOT") or ROOT / load_settings().get("uvr_root", "integrations/uvr"))
 AUDIO_EXTENSIONS = {
     ".wav",
     ".flac",

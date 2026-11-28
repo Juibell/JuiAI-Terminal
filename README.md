@@ -33,6 +33,9 @@ The app opens in English on a fresh installation. To switch to Simplified Chines
 | Agents and tools | Inspect agent status and review tool requests. Optional agent integrations use separately installed runtimes. |
 | Search and voice | Configure a search service, test endpoints, transcribe audio and compare speech samples. |
 | Audio processing | Run vocal isolation or stem separation when the corresponding local tools and models are available. |
+| MIDI Process | Transcribe local music into multitrack MIDI with Dettato. Select the audio and an output folder, then start transcription. |
+
+Dettato is optional. Run `02_Models/Dettato/Install-Dettato.ps1` once to install its isolated CPU environment and weights. Processing is offline; inputs below 40 kHz skip drum transcription. Use `Start-JuiAI.ps1 -Midi` to open this page directly.
 
 Model weights, agent engines and optional audio tools are separate installations. A configured text provider is sufficient for chat. The desktop app communicates with a loopback service. Provider keys saved through the app use Windows Data Protection for the current user. Local settings, history and credentials created after installation belong to that copy of the app.
 

@@ -174,7 +174,7 @@ class ControlStore:
             {
                 "id": "bonsai",
                 "provider_id": "bonsai",
-                "name": "Bonsai 2 27B PQ2_0",
+                "name": settings["model"].get("name", "Bonsai"),
                 "model_id": settings["model"]["id"],
                 "context": settings["model"]["context"],
                 "max_tokens": 3072,

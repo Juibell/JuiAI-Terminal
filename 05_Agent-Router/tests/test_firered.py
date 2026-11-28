@@ -168,7 +168,7 @@ def test_worker_cancellation_releases_gpu_and_kills_child(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("output", [b"log line\n{}", b'{"text": 1}', b"{}"])
-def test_worker_protocol_errors_are_not_reported_as_bad_audio(monkeypatch, output):
+def test_worker_protocol_errors_are_not_reported_as_bad_audio(monkeypatch, output, tmp_path):
     class Worker:
         returncode = 0
 
@@ -180,7 +180,7 @@ def test_worker_protocol_errors_are_not_reported_as_bad_audio(monkeypatch, outpu
 
     monkeypatch.setattr(voice_module.asyncio, "create_subprocess_exec", spawn)
     voice = voice_module.Voice(asyncio.Lock())
-    # The real workbench runtime exists, but no GPU/imports/processes are used here.
-    voice.settings["asr"]["runtime_dir"] = str(voice_module.APP)
+    (tmp_path / ".venv/Lib/site-packages").mkdir(parents=True)
+    voice.settings["asr"]["runtime_dir"] = str(tmp_path)
     with pytest.raises(RuntimeError, match="invalid response"):
         asyncio.run(voice.run_asr_worker(recording()))

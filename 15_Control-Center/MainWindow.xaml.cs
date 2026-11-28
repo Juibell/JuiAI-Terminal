@@ -67,7 +67,7 @@ public sealed partial class MainWindow : Window
             try
             {
                 navigation.MenuItems.Clear();
-                foreach (var (id, label, symbol) in new[] { ("chat", Locale.Text("Chat"), Symbol.Message), ("history", Locale.Text("Conversation history"), Symbol.Clock), ("agents", Locale.Text("Agents"), Symbol.People), ("models", Locale.Text("Models and connections"), Symbol.Library), ("debug", Locale.Text("Test model"), Symbol.Play), ("workspace", Locale.Text("Workspace"), Symbol.Folder), ("memory", Locale.Text("Memory"), Symbol.Bookmarks), ("voice", Locale.Text("Search and voice"), Symbol.Microphone), ("voice-processing", Locale.Text("Audio processing"), Symbol.Audio), ("tools", Locale.Text("Tools and approvals"), Symbol.Permissions), ("updates", Locale.Text("Check for updates"), Symbol.Sync), ("settings", Locale.Text("Settings and diagnostics"), Symbol.Setting) })
+                foreach (var (id, label, symbol) in new[] { ("chat", Locale.Text("Chat"), Symbol.Message), ("history", Locale.Text("Conversation history"), Symbol.Clock), ("agents", Locale.Text("Agents"), Symbol.People), ("models", Locale.Text("Models and connections"), Symbol.Library), ("debug", Locale.Text("Test model"), Symbol.Play), ("workspace", Locale.Text("Workspace"), Symbol.Folder), ("memory", Locale.Text("Memory"), Symbol.Bookmarks), ("voice", Locale.Text("Search and voice"), Symbol.Microphone), ("voice-processing", Locale.Text("Audio processing"), Symbol.Audio), ("midi-process", Locale.Text("MIDI Process"), Symbol.MusicInfo), ("tools", Locale.Text("Tools and approvals"), Symbol.Permissions), ("updates", Locale.Text("Check for updates"), Symbol.Sync), ("settings", Locale.Text("Settings and diagnostics"), Symbol.Setting) })
                 {
                     var item = new NavigationViewItem { Content = label, Tag = id, Icon = new SymbolIcon(symbol) };
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, "Nav-" + id);
@@ -101,7 +101,12 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(() => Run(() => OnEvent(value)));
             return Task.CompletedTask;
         }, lifetime.Token, vm.State["event_cursor"]?.GetValue<long>() ?? 0);
-        if (Environment.GetCommandLineArgs().Contains("--ui-smoke")) await UiSmoke();
+        if (Environment.GetCommandLineArgs().Contains("--midi"))
+        {
+            await ShowPage("midi-process");
+            if (Environment.GetCommandLineArgs().Contains("--ui-smoke")) await MidiUiSmoke();
+        }
+        else if (Environment.GetCommandLineArgs().Contains("--ui-smoke")) await UiSmoke();
         else if (Environment.GetCommandLineArgs().Contains("--debug")) await ShowPage("debug");
     }
 
@@ -132,6 +137,7 @@ public sealed partial class MainWindow : Window
                 debugTextSmoke = null;
                 debugCompareSmoke = null;
             }
+            renderMidi = null;
             page = id; pageHost.Children.Clear();
             var selectedPage = navigation.MenuItems.Cast<NavigationViewItem>().First(x => (string)x.Tag == id);
             syncingNavigation = true;
@@ -149,6 +155,7 @@ public sealed partial class MainWindow : Window
                 case "memory": MemoryPage(); break;
                 case "voice": VoicePage(); break;
                 case "voice-processing": await VoiceProcessingPage(); break;
+                case "midi-process": MidiPage(); break;
                 case "tools": await ToolsPage(); break;
                 case "updates": await UpdatesPage(); break;
                 case "settings": SettingsPage(); break;
@@ -251,11 +258,13 @@ public sealed partial class MainWindow : Window
                 if (vm.State["maintenance"]?.GetValue<bool>() == true) { ShowInfo(Locale.Text("An update is still running. Wait until it finishes before exiting.")); return; }
                 var processing = vm.State["voice_processing_running"]?.AsArray() ?? new JsonArray();
                 if (voiceProcessingSubmitting) { ShowInfo(Locale.Text("An audio processing task is being submitted. Please wait before exiting.")); return; }
-                if (vm.State["running"]!.AsArray().Count > 0 || vm.State["debug_running"]?.AsArray().Count > 0 || debugRecording || processing.Count > 0)
+                if (vm.State["running"]!.AsArray().Count > 0 || vm.State["debug_running"]?.AsArray().Count > 0 || debugRecording || processing.Count > 0 || midiCancellation != null)
                 {
                     var result = await new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = ElementTheme.Dark, Title = Locale.Text("A task is still running"), PrimaryButtonText = Locale.Text("Continue in background"), SecondaryButtonText = Locale.Text("Cancel task and exit"), CloseButtonText = Locale.Text("Back"), DefaultButton = ContentDialogButton.Close }.ShowAsync();
                     if (result == ContentDialogResult.Primary) { tray.Show(); AppWindow.Hide(); return; }
                     if (result != ContentDialogResult.Secondary) return;
+                    midiCancellation?.Cancel();
+                    if (midiWork != null) await midiWork;
                     foreach (var id in vm.State["running"]!.AsArray()) await vm.Client.Post($"api/v1/runs/{id}/cancel");
                     await CancelDebug();
                     foreach (var id in vm.State["debug_running"]?.AsArray() ?? new JsonArray()) await vm.Client.Post($"api/v1/debug/{id}/cancel");

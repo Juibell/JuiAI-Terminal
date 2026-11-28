@@ -24,6 +24,9 @@ try {
     foreach ($name in @('JuiAI-Terminal.cmd','Initialize-Terminal.ps1','Start-Jui.ps1','Start-JuiAI.ps1','Launcher-Language.ps1','README.md','README.zh-CN.md')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $bundle
     }
+    $midi = Join-Path $bundle '02_Models\Dettato'
+    [void][IO.Directory]::CreateDirectory($midi)
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '02_Models\Dettato\Install-Dettato.ps1') -Destination $midi
     $art = Join-Path $bundle '15_Control-Center\Assets'
     [void][IO.Directory]::CreateDirectory($art)
     Copy-Item -LiteralPath (Join-Path $project 'Assets\JuiAI-Terminal.png') -Destination $art

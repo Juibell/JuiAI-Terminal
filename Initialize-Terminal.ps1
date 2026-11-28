@@ -50,13 +50,24 @@ try {
         $previousEnvironment = $env:UV_PROJECT_ENVIRONMENT
         try {
             $env:UV_PROJECT_ENVIRONMENT = $environment
-            & $uv --no-config sync --project $router --locked --python 3.12 --no-dev
+            & $uv --no-config sync --project $router --locked --python 3.12 --no-dev --inexact
             if ($LASTEXITCODE -ne 0) { throw (Get-JuiText 'Dependency installation failed. Check the download output and run the launcher again.' '依赖安装失败。请查看下载日志，然后重新运行启动器。') }
         } finally { $env:UV_PROJECT_ENVIRONMENT = $previousEnvironment }
         Set-Content -LiteralPath $marker -Value $hash -Encoding ascii
     }
     $profileMarker = Join-Path $runtime 'initialized-root.txt'
     $profilesReady = (Test-Path -LiteralPath (Join-Path $runtime 'secrets.json')) -and (Test-Path -LiteralPath $profileMarker) -and ((Get-Content -Raw -LiteralPath $profileMarker).Trim() -eq $PSScriptRoot)
+    # Adopt an existing local installation only if all profiles exist and reference this root.
+    if (-not $profilesReady -and -not (Test-Path -LiteralPath $profileMarker)) {
+        $profiles = @('secrets.json','openclaw/openclaw.json','hermes/config.yaml','opencode/opencode.json')
+        if (@($profiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $runtime $_) -PathType Leaf) }).Count -eq 0) {
+            $existing = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $runtime 'openclaw/openclaw.json') | ConvertFrom-Json
+            if ($existing.agents.defaults.workspace -eq (Join-Path $PSScriptRoot '14_Workspace')) {
+                [IO.File]::WriteAllText($profileMarker, $PSScriptRoot, [Text.UTF8Encoding]::new($true))
+                $profilesReady = $true
+            }
+        }
+    }
     if (-not $profilesReady) {
         # Decode the configured language correctly through Windows PowerShell's native pipeline.
         $previousOutputEncoding = [Console]::OutputEncoding

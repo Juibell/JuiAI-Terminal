@@ -7,6 +7,7 @@
  </PropertyGroup>
  <ItemGroup>
   <EmbeddedResource Include="..\Localization\zh-CN.json" WithCulture="false" LogicalName="JuiAI.Terminal.zh-CN.json" />
+  <Compile Include="..\Services\DettatoService.cs" Link="DettatoService.cs"/>
   <Compile Include="..\Locale.cs" Link="Locale.cs"/>
   <Compile Include="..\Services\JuiClient.cs" Link="JuiClient.cs"/>
   <Compile Include="..\ViewModels\ControlViewModel.cs" Link="ControlViewModel.cs"/>

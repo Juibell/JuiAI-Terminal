@@ -12,12 +12,24 @@ namespace JuiAI.ControlCenter;
 
 public sealed partial class MainWindow
 {
+    private async Task MidiUiSmoke()
+    {
+        var directory = Path.Combine(vm.Client.Root, "12_Logs", "ControlCenter-QA", Locale.Language);
+        Directory.CreateDirectory(directory);
+        await Task.Delay(500);
+        await Snapshot(Path.Combine(directory, "midi-process.png"));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(960, 720));
+        await Task.Delay(500);
+        await Snapshot(Path.Combine(directory, "midi-process-narrow.png"));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
+    }
+
     private async Task UiSmoke()
     {
         var directory = Path.Combine(vm.Client.Root, "12_Logs", "ControlCenter-QA", Locale.Language);
         Directory.CreateDirectory(directory);
         var results = new List<object>();
-        foreach (var id in new[] { "chat", "history", "agents", "models", "debug", "workspace", "memory", "voice", "voice-processing", "tools", "updates", "settings" })
+        foreach (var id in new[] { "chat", "history", "agents", "models", "debug", "workspace", "memory", "voice", "voice-processing", "midi-process", "tools", "updates", "settings" })
         {
             await ShowPage(id); await Task.Delay(400);
             await Snapshot(Path.Combine(directory, id + ".png"));

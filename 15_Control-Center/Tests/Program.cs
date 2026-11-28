@@ -5,6 +5,11 @@ using System.Text.Json.Nodes;
 using JuiAI.ControlCenter.Services;
 using JuiAI.ControlCenter.ViewModels;
 
+if (args.Contains("--midi-smoke"))
+{
+    await MidiChecks.Run(JuiClient.FindRoot());
+    return;
+}
 int checks = 0;
 var state = """
 {"workspace_id":"test","models":[{"id":"main","name":"Main","enabled":true,"capabilities":["text","tools"]},{"id":"alternate","name":"Alternate","enabled":true,"capabilities":["text"]},{"id":"disabled","name":"Disabled","enabled":false,"capabilities":["text"]},{"id":"audio","name":"Voice","enabled":true,"capabilities":["tts"]}],"roles":{"id":"global","bindings":{"main":"main","code":"main"},"agents":{"opencode":"main"}},"workspaces":[{"id":"test","name":"Test workspace"}]}
@@ -80,6 +85,7 @@ try
     Check(history.Conversations.Single(c => c.Id == "generated").Name == "新对话" &&
         history.Conversations.Where(c => c.Id != "generated").All(c => c.Name == "New chat"),
         "only explicitly generated chat titles are localized");
+    Check(Locale.Text("MIDI Process") == "MIDI 转谱" && Locale.Format("Notes: {0}", 7) == "音符数：7", "localized MIDI navigation and track result");
     var path = Path.Combine(preferenceRoot.FullName, "05_Agent-Router", ".runtime", "ui-language.txt");
     File.WriteAllText(path, "not-a-locale");
     Locale.Load(preferenceRoot.FullName);
