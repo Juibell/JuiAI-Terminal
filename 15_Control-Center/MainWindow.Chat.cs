@@ -26,10 +26,39 @@ public sealed partial class MainWindow
     private string liveRun = "";
     private ScrollViewer? chatScroll;
     private DispatcherTimer? recordTimer;
+    private string? recordingStatus;
+    private (string? Conversation, string Workspace) recordingTarget;
+    private (string? Conversation, string Workspace)? draftTarget;
+    private string? pendingTranscript;
+    private TextBlock? composerStatus;
+    private Action? updateApprovalLayout;
+
+    private (string? Conversation, string Workspace) ChatTarget() =>
+        (vm.ConversationId, vm.ConversationId != null && currentConversation?["id"]?.ToString() == vm.ConversationId
+            ? currentConversation["workspace_id"]!.ToString() : vm.WorkspaceId);
+
+    private void RestoreTranscript()
+    {
+        if (page == "chat" && input != null && pendingTranscript != null && draftTarget == ChatTarget())
+        {
+            input.Text = pendingTranscript;
+            pendingTranscript = null; draftTarget = null;
+        }
+    }
+
+    private void SetRecordingStatus(string? key)
+    {
+        recordingStatus = key;
+        if (composerStatus == null) return;
+        composerStatus.Text = key == null ? "" : Locale.Text(key);
+        composerStatus.Visibility = key == null ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     private async Task ChatPage()
     {
         var grid = new Grid { ColumnSpacing = 16 };
+        grid.RowDefinitions.Add(new RowDefinition());
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270) });
@@ -64,7 +93,9 @@ public sealed partial class MainWindow
         var commands = new Grid(); commands.ColumnDefinitions.Add(new ColumnDefinition()); commands.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         commands.Children.Add(Row(useMemory, useSearch));
         var buttons = Row(Icon(Symbol.Attach, Locale.Text("Add an image"), AttachImage), Icon(Symbol.Microphone, Locale.Text("Start or stop recording"), ToggleRecord), Icon(Symbol.Mute, Locale.Text("Stop reading aloud"), () => { StopSpeech(); return Task.CompletedTask; }), Icon(Symbol.Stop, Locale.Text("Stop the current task"), CancelCurrent), Icon(Symbol.Send, Locale.Text("Send"), Send)); Grid.SetColumn(buttons, 1); commands.Children.Add(buttons);
-        var composer = Stack(attachment, input, commands); Grid.SetRow(composer, 2); center.Children.Add(composer);
+        composerStatus = Text("", 13);
+        SetRecordingStatus(recordingStatus);
+        var composer = Stack(attachment, composerStatus, input, commands); Grid.SetRow(composer, 2); center.Children.Add(composer);
         trace = new StackPanel { Spacing = 10 };
         var right = new ScrollViewer { Content = Stack(Text(Locale.Text("Tasks and approvals"), 16), trace), HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }; Grid.SetColumn(right, 2); grid.Children.Add(right);
         void Adapt()
@@ -72,10 +103,16 @@ public sealed partial class MainWindow
             var width = pageHost.ActualWidth;
             left.Visibility = width < 1020 ? Visibility.Collapsed : Visibility.Visible;
             grid.ColumnDefinitions[0].Width = width < 1020 ? new GridLength(0) : new GridLength(210);
-            right.Visibility = width < 800 ? Visibility.Collapsed : Visibility.Visible;
+            bool compact = width < 800;
+            // Keep pending approvals directly actionable even when the trace column folds away.
+            bool pending = trace.Children.OfType<FrameworkElement>().Any(x => x.Tag is string tag && tag.StartsWith("approval-"));
+            right.Visibility = compact && !pending ? Visibility.Collapsed : Visibility.Visible;
+            Grid.SetRow(right, compact ? 1 : 0); Grid.SetColumn(right, compact ? 1 : 2);
+            right.MaxHeight = compact ? Math.Min(180, Math.Max(96, grid.ActualHeight * .27)) : double.PositiveInfinity;
             grid.ColumnDefinitions[2].Width = width < 800 ? new GridLength(0) : new GridLength(270);
         }
         grid.SizeChanged += (_, _) => Adapt();
+        updateApprovalLayout = Adapt;
         pageHost.Children.Add(grid);
         if (vm.ConversationId != null) await LoadConversation();
         else if (string.IsNullOrEmpty(vm.MainModelId))
@@ -83,6 +120,7 @@ public sealed partial class MainWindow
                 Text(Locale.Text("Add a provider connection, create a text model profile, then select it as your main model.")),
                 Command(Locale.Text("Models and connections"), Symbol.Library, () => ShowPage("models"))));
         else messages.Children.Add(Text("Jui", 24));
+        RestoreTranscript();
         await RefreshPendingApprovals();
     }
 
@@ -123,6 +161,7 @@ public sealed partial class MainWindow
         vm.RunId = running?["id"]?.ToString();
         if (running != null) { liveRun = vm.RunId!; liveText = Text(running["output"]?.ToString() ?? "", 15); messages.Children.Add(Stack(Text(Locale.Text("Jui · Working"), 12), liveText)); }
         chatScroll?.ChangeView(null, double.MaxValue, null);
+        RestoreTranscript();
     }
     private void AddMessage(JsonNode item)
     {
@@ -172,14 +211,23 @@ public sealed partial class MainWindow
         StopSpeech();
         if (!audio.Recording)
         {
-            audio.Start(inputDevice); statusText.Text = Locale.Text("Recording");
+            if (recordingStatus == "Transcribing") return;
+            recordingTarget = ChatTarget();
+            audio.Start(inputDevice); SetRecordingStatus("Recording");
             recordTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(39) };
             recordTimer.Tick += (_, _) => { recordTimer.Stop(); if (audio.Recording) Run(ToggleRecord); }; recordTimer.Start(); return;
         }
         recordTimer?.Stop();
-        var wav = await audio.Stop(); statusText.Text = Locale.Text("Transcribing");
-        try { var result = await vm.Client.Transcribe(wav, currentConversation?["workspace_id"]?.ToString() ?? vm.WorkspaceId, lifetime.Token); if (input != null) input.Text = result["text"]!.ToString(); }
-        finally { UpdateMainBrainStatus(updateTransientStatus: true); }
+        try
+        {
+            SetRecordingStatus("Transcribing");
+            var target = recordingTarget;
+            var wav = await audio.Stop();
+            var result = await vm.Client.Transcribe(wav, target.Workspace, lifetime.Token);
+            draftTarget = target; pendingTranscript = result["text"]!.ToString();
+            RestoreTranscript();
+        }
+        finally { SetRecordingStatus(null); }
     }
     private void StopSpeech() { speech.Cancel(); speech.Dispose(); speech = new CancellationTokenSource(); audio.StopPlayback(); }
     private async Task Speak(string text, string? runId = null)
@@ -209,7 +257,7 @@ public sealed partial class MainWindow
         {
             if (page == "chat") await RefreshPendingApprovals();
             else if (page == "tools") await ShowPage("tools");
-            if (kind == "approval") ShowInfo(Locale.Text("An action is awaiting approval. Open Tools and approvals to review it."));
+            if (kind == "approval" && page != "tools") ShowApprovalNotice();
         }
         if (kind == "run" && data["status"]?.ToString() is "completed" or "failed" or "cancelled")
         {
@@ -226,15 +274,23 @@ public sealed partial class MainWindow
         }
         if (kind == "update" && page == "updates") await UpdatesPage(true);
     }
+    private void ShowApprovalNotice()
+    {
+        ShowInfo(Locale.Text("An action is awaiting approval. Open Tools and approvals to review it."));
+        notice.ActionButton = Command(Locale.Text("Review approvals"), Symbol.Permissions, () => ShowPage("tools"));
+    }
+
     private async Task RefreshPendingApprovals()
     {
         if (page != "chat" || trace == null) return;
         var approvals = (await vm.Client.Get("api/v1/approvals")).AsArray();
+        if (page != "chat") return;
         foreach (var child in trace.Children.OfType<FrameworkElement>().Where(x => x.Tag is string s && s.StartsWith("approval-")).ToList()) trace.Children.Remove(child);
         foreach (var item in approvals.Where(a => a?["status"]?.ToString() == "pending"))
         {
             var value = item!;
             var panel = ApprovalPanel(value); panel.Tag = "approval-" + value["id"]; trace.Children.Add(panel);
         }
+        updateApprovalLayout?.Invoke();
     }
 }

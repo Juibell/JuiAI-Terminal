@@ -1,4 +1,9 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
@@ -22,6 +27,19 @@ public sealed partial class MainWindow
         await Task.Delay(500);
         await Snapshot(Path.Combine(directory, "midi-process-narrow.png"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
+        var service = new Services.DettatoService(vm.Client.Root);
+        if (!service.Ready) return;
+        var run = Directory.CreateDirectory(Path.Combine(directory, "midi-check-" + Guid.NewGuid().ToString("N")));
+        var source = Path.Combine(run.FullName, "test-tone.wav");
+        using (var writer = new WaveFileWriter(source, new WaveFormat(44100, 16, 1)))
+            for (int i = 0; i < 44100 * 3; i++)
+                writer.WriteSample((float)(0.3 * Math.Sin(2 * Math.PI * (i / 44100 % 2 == 0 ? 440 : 660) * i / 44100)));
+        midiWork = ConvertMidi(service, source, run.FullName);
+        if (midiCancellation == null) throw new InvalidOperationException("MIDI worker did not start.");
+        await ShowPage("settings"); await ShowPage("midi-process");
+        await midiWork;
+        if (midiResult == null || !File.Exists(midiResult.File)) throw new InvalidOperationException(midiError ?? "MIDI conversion was interrupted.");
+        await File.WriteAllTextAsync(Path.Combine(directory, "midi-navigation-result.json"), JsonSerializer.Serialize(new { passed = true, tracks = midiResult.Tracks.Length }));
     }
 
     private async Task UiSmoke()
@@ -29,13 +47,27 @@ public sealed partial class MainWindow
         var directory = Path.Combine(vm.Client.Root, "12_Logs", "ControlCenter-QA", Locale.Language);
         Directory.CreateDirectory(directory);
         var results = new List<object>();
+        try { await CheckRouteActions(results); }
+        catch (Exception error)
+        {
+            await File.WriteAllTextAsync(Path.Combine(directory, "navigation-failure.txt"), error.ToString());
+            await Snapshot(Path.Combine(directory, "navigation-failure.png"));
+            throw;
+        }
         foreach (var id in new[] { "chat", "history", "agents", "models", "debug", "workspace", "memory", "voice", "voice-processing", "midi-process", "tools", "updates", "settings" })
         {
             await ShowPage(id); await Task.Delay(400);
+            if (navigation.SelectedItem is not NavigationViewItem area || tabs.SelectedItem is not NavigationViewItem tab ||
+                !Equals(tab.Tag, id) || routes.Resume((string)area.Tag) != id || pageHost.Children.Count == 0)
+                throw new InvalidOperationException("Route selection mismatch: " + id);
             await Snapshot(Path.Combine(directory, id + ".png"));
             results.Add(new { page = id, width = Root.ActualWidth, height = Root.ActualHeight, rendered = pageHost.Children.Count > 0 });
         }
         AppWindow.Resize(new Windows.Graphics.SizeInt32(960, 720)); await Task.Delay(300);
+        await ShowPage("settings");
+        await Task.Delay(300);
+        await Snapshot(Path.Combine(directory, "settings-narrow.png"));
+        results.Add(new { page = "settings-narrow", scale = Root.XamlRoot.RasterizationScale, width = Root.ActualWidth, mode = navigation.DisplayMode.ToString() });
         await ShowPage("chat");
         messages!.Children.Clear();
         messages.Children.Add(Controls.MarkdownView.Render(Locale.Text("# JuiAI Terminal\n\nLong text and native Markdown layout test. This paragraph exercises word wrapping in a narrow window.\n\n**Bold**, *italic*, and `inline code`.\n\n- First item\n- Second item\n\n```python\nprint('JuiAI Terminal')\n```\n\n") + new string('W', 180)));
@@ -49,6 +81,61 @@ public sealed partial class MainWindow
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
         if (Environment.GetCommandLineArgs().Contains("--voice-smoke")) await VoiceSmoke(directory);
         else { await ShowPage("chat"); ShowInfo(Locale.Text("Native interface checks completed.")); }
+    }
+
+    private async Task CheckRouteActions(List<object> results)
+    {
+        static IEnumerable<T> Children<T>(DependencyObject root) where T : FrameworkElement
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T item) yield return item;
+                foreach (var nested in Children<T>(child)) yield return nested;
+            }
+        }
+        async Task ClickTo(Button button, string target)
+        {
+            ((IInvokeProvider)new ButtonAutomationPeer(button)).Invoke();
+            for (int i = 0; i < 100 && page != target; i++) await Task.Delay(50);
+            await navigationLock.WaitAsync();
+            try { if (page != target || !Equals((tabs.SelectedItem as NavigationViewItem)?.Tag, target)) throw new InvalidOperationException("Navigation action failed: " + target); }
+            finally { navigationLock.Release(); }
+        }
+        await ShowPage("history"); await Task.Delay(200);
+        var list = Children<ListView>(pageHost).First();
+        if (list.Items.Count > 0)
+        {
+            list.SelectedIndex = 0;
+            var id = ((ViewModels.Choice)list.SelectedItem).Id;
+            await ClickTo(Children<Button>(pageHost).First(b => AutomationProperties.GetName(b) == Locale.Text("Continue conversation")), "chat");
+            if (currentConversation?["id"]?.ToString() != id) throw new InvalidOperationException("Wrong history item opened.");
+            results.Add(new { action = "history-continue", passed = true });
+        }
+        await ShowPage("models");
+        var pivot = (Pivot)pageHost.Children[0]; pivot.SelectedIndex = 1;
+        await Task.Delay(400);
+        if (Children<Button>(pivot).FirstOrDefault(b => AutomationProperties.GetName(b) == Locale.Text("Test model")) is { } test)
+        {
+            await ClickTo(test, "debug");
+            // Pivot realizes its selected page on the next layout pass.
+            for (int i = 0; i < 40 && !Children<ComboBox>(pageHost).Any(c => Selected(c) == debugPreset); i++) await Task.Delay(50);
+            if (string.IsNullOrEmpty(debugPreset) || !Children<ComboBox>(pageHost).Any(c => Selected(c) == debugPreset))
+                throw new InvalidOperationException("Debug profile was not selected.");
+            results.Add(new { action = "profile-debug", passed = true });
+        }
+        await ShowPage("memory");
+        await OnEvent(new JsonObject { ["kind"] = "approval", ["data"] = new JsonObject() });
+        await ClickTo((Button)notice.ActionButton!, "tools");
+        results.Add(new { action = "approval-notice", passed = true });
+        await ShowPage("midi-process"); await ShowPage("memory");
+        navigation.SelectedItem = areaItems["audio"];
+        await navigationLock.WaitAsync(); navigationLock.Release();
+        if (page != "midi-process") throw new InvalidOperationException("Audio tab was not restored.");
+        var tab = (NavigationViewItem)tabs.SelectedItem;
+        if (!tab.Focus(FocusState.Keyboard) || FocusManager.FindNextElement(FocusNavigationDirection.Next, new FindNextElementOptions { SearchRoot = Root }) == null)
+            throw new InvalidOperationException("Subnavigation is not keyboard accessible.");
+        results.Add(new { action = "resume-audio-and-keyboard-focus", passed = true });
     }
 
     private IEnumerable<string> LocalDebugProfiles(string capability)

@@ -42,7 +42,7 @@ public sealed partial class MainWindow
             foreach (var selected in list.SelectedItems.Cast<Choice>()) { var value = await vm.Client.Get("api/v1/conversations/" + selected.Id); await vm.Client.Patch("api/v1/conversations/" + selected.Id, new { favorite = !(value["favorite"]?.GetValue<bool>() ?? false) }); } await ShowPage("history");
         }), Icon(Symbol.Message, Locale.Text("Continue conversation"), async () =>
         {
-            if (list.SelectedItems.FirstOrDefault() is Choice selected) { vm.ConversationId = selected.Id; navigation.SelectedItem = navigation.MenuItems[0]; await ShowPage("chat"); }
+            if (list.SelectedItems.FirstOrDefault() is Choice selected) { vm.ConversationId = selected.Id; await ShowPage("chat"); }
         }));
         Scrolled(Stack(filter, commands, list));
     }

@@ -11,6 +11,15 @@ if (args.Contains("--midi-smoke"))
     return;
 }
 int checks = 0;
+var routes = new ShellNavigation();
+Check(ShellNavigation.Areas.Select(a => a.Id).SequenceEqual(["conversations", "workspace", "models", "audio", "settings"]), "four work areas and a settings footer");
+Check(ShellNavigation.Areas.SelectMany(a => a.Tabs).Select(t => t.Page).Order().SequenceEqual(
+    new[] { "chat", "history", "agents", "models", "debug", "workspace", "memory", "voice", "voice-processing", "midi-process", "tools", "updates", "settings" }.Order()), "all thirteen existing destinations map exactly once");
+Check(ShellNavigation.Areas.Select(a => routes.Resume(a.Id)).SequenceEqual(["chat", "workspace", "models", "voice-processing", "settings"]), "area landing pages");
+foreach (var (leaf, area) in new[] { ("midi-process","audio"), ("history","conversations"), ("debug","models"), ("tools","settings") })
+    Check(routes.Visit(leaf).Id == area && routes.Resume(area) == leaf, "explicit route and restore: " + leaf);
+routes.Visit("chat");
+Check(routes.Resume("conversations") == "chat" && routes.Resume("audio") == "midi-process" && new ShellNavigation().Resume("audio") == "voice-processing", "deep links override only their area; restart resets tabs");
 var state = """
 {"workspace_id":"test","models":[{"id":"main","name":"Main","enabled":true,"capabilities":["text","tools"]},{"id":"alternate","name":"Alternate","enabled":true,"capabilities":["text"]},{"id":"disabled","name":"Disabled","enabled":false,"capabilities":["text"]},{"id":"audio","name":"Voice","enabled":true,"capabilities":["tts"]}],"roles":{"id":"global","bindings":{"main":"main","code":"main"},"agents":{"opencode":"main"}},"workspaces":[{"id":"test","name":"Test workspace"}]}
 """;

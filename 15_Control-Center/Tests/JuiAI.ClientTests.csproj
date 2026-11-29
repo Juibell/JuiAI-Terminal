@@ -11,6 +11,7 @@
   <Compile Include="..\Locale.cs" Link="Locale.cs"/>
   <Compile Include="..\Services\JuiClient.cs" Link="JuiClient.cs"/>
   <Compile Include="..\ViewModels\ControlViewModel.cs" Link="ControlViewModel.cs"/>
+  <Compile Include="..\ViewModels\ShellNavigation.cs" Link="ShellNavigation.cs"/>
   <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0"/>
  </ItemGroup>
 </Project>

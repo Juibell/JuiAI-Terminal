@@ -14,11 +14,13 @@ JuiAI Terminal is a native Windows desktop app for working with AI models and ag
 
 ## Display language
 
-The app opens in English on a fresh installation. To switch to Simplified Chinese, open **Settings and diagnostics → Display language** and select **简体中文**. To switch back, open **设置与诊断 → 显示语言** and select **English**. The app remembers your choice for the next launch.
+The app opens in English on a fresh installation. Choose **Settings → General and diagnostics → Display language → 简体中文** to switch. To switch back, choose **设置 → 常规与诊断 → 显示语言 → English**. The app remembers your language.
+
+The sidebar has four work areas: **Conversations**, **Workspace**, **Models and agents**, and **Audio studio**. Settings stays at the bottom. Each area remembers its last tab until you close the app. A normal launch opens Chat; `Start-JuiAI.ps1 -Midi` opens MIDI Process directly.
 
 ## Connect your first model
 
-1. Open **Models and connections → Provider connections → Add connection**. Choose the protocol, enter the endpoint URL and supply an API key if your provider requires one. For a local OpenAI-compatible server, use its loopback URL with the API base path, for example `http://127.0.0.1:1234/v1`.
+1. In **Models and agents**, open **Models and connections → Provider connections → Add connection**. Choose the protocol, enter the endpoint URL and supply an API key if your provider requires one. For a local OpenAI-compatible server, use its loopback URL with the API base path, for example `http://127.0.0.1:1234/v1`.
 2. Under **Model profile**, choose **Add model profile**. Select the connection, enter the model ID or use **List models**, then select the capabilities the model supports.
 3. Under **Model assignments**, choose the profile as the **Main model** and select **Save model assignments**.
 4. Open **Chat** and send a message. To test one capability in isolation, select **Test model** on its profile.

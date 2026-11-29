@@ -16,10 +16,9 @@ public sealed partial class MainWindow : Window
     private readonly AudioService audio = new();
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource speech = new();
-    private readonly NavigationView navigation = new() { PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 245, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, IsSettingsVisible = false, IsPaneOpen = true };
+    private readonly NavigationView navigation = new() { PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 212, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, IsSettingsVisible = false, IsPaneOpen = true };
     private readonly Grid pageHost = new();
     private readonly InfoBar notice = new() { IsOpen = false, IsClosable = true };
-    private readonly TextBlock statusText = new() { Text = Locale.Text("Connecting"), FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12) };
     private readonly TextBlock pageTitle = new() { FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly TrayIcon tray;
     private bool ready;
@@ -45,17 +44,20 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(iconPath);
         tray = new TrayIcon(WindowNative.GetWindowHandle(this), iconPath, () => { AppWindow.Show(); Activate(); }, () => Run(CloseRequested));
         AppWindow.Closing += (_, e) => { if (!exiting) { e.Cancel = true; Run(CloseRequested); } };
-        var layout = new Grid { RowSpacing = 12, Padding = new Thickness(20, 16, 20, 16) };
+        var layout = new Grid { RowSpacing = 6, Padding = new Thickness(20, 16, 20, 16) };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition());
         var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(pageTitle);
         var refresh = Icon(Symbol.Refresh, Locale.Text("Refresh"), ReloadPage);
-        var newConversationButton = Icon(Symbol.Add, Locale.Text("New conversation"), async () => { await NewConversation(); navigation.SelectedItem = navigation.MenuItems[0]; await ShowPage("chat"); });
+        var newConversationButton = Icon(Symbol.Add, Locale.Text("New conversation"), async () => { await NewConversation(); await ShowPage("chat"); input?.Focus(FocusState.Programmatic); });
         var headerCommands = Row(newConversationButton, refresh);
         Grid.SetColumn(headerCommands, 1); header.Children.Add(headerCommands);
-        layout.Children.Add(header); Grid.SetRow(notice, 1); layout.Children.Add(notice); Grid.SetRow(pageHost, 2); layout.Children.Add(pageHost);
+        layout.Children.Add(header); Grid.SetRow(notice, 1); layout.Children.Add(notice);
+        Grid.SetRow(tabs, 2); layout.Children.Add(tabs);
+        Grid.SetRow(pageHost, 3); layout.Children.Add(pageHost);
         navigation.Content = layout;
         navigation.PaneTitle = "JuiAI Terminal";
         refreshShellLanguage = () =>
@@ -63,23 +65,11 @@ public sealed partial class MainWindow : Window
             Root.Language = Locale.Language;
             SetButtonLabel(refresh, Locale.Text("Refresh"));
             SetButtonLabel(newConversationButton, Locale.Text("New conversation"));
-            syncingNavigation = true;
-            try
-            {
-                navigation.MenuItems.Clear();
-                foreach (var (id, label, symbol) in new[] { ("chat", Locale.Text("Chat"), Symbol.Message), ("history", Locale.Text("Conversation history"), Symbol.Clock), ("agents", Locale.Text("Agents"), Symbol.People), ("models", Locale.Text("Models and connections"), Symbol.Library), ("debug", Locale.Text("Test model"), Symbol.Play), ("workspace", Locale.Text("Workspace"), Symbol.Folder), ("memory", Locale.Text("Memory"), Symbol.Bookmarks), ("voice", Locale.Text("Search and voice"), Symbol.Microphone), ("voice-processing", Locale.Text("Audio processing"), Symbol.Audio), ("midi-process", Locale.Text("MIDI Process"), Symbol.MusicInfo), ("tools", Locale.Text("Tools and approvals"), Symbol.Permissions), ("updates", Locale.Text("Check for updates"), Symbol.Sync), ("settings", Locale.Text("Settings and diagnostics"), Symbol.Setting) })
-                {
-                    var item = new NavigationViewItem { Content = label, Tag = id, Icon = new SymbolIcon(symbol) };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(item, "Nav-" + id);
-                    navigation.MenuItems.Add(item);
-                }
-            }
-            finally { syncingNavigation = false; }
+            BuildAreas();
         };
         refreshShellLanguage();
-        navigation.PaneFooter = statusText;
-        navigation.DisplayModeChanged += (_, e) => statusText.Visibility = e.DisplayMode == NavigationViewDisplayMode.Expanded ? Visibility.Visible : Visibility.Collapsed;
-        navigation.SelectionChanged += (_, e) => { if (ready && !syncingNavigation && e.SelectedItemContainer?.Tag is string id) Run(() => ShowPage(id)); };
+        navigation.SelectionChanged += (_, e) => { if (ready && !syncingNavigation && e.SelectedItemContainer?.Tag is string area) Run(() => ShowPage(routes.Resume(area))); };
+        tabs.SelectionChanged += (_, e) => { if (ready && !syncingNavigation && e.SelectedItemContainer?.Tag is string id && id != desiredPage) Run(() => ShowPage(id)); };
         Root.Children.Add(navigation);
         navigation.PaneOpened += (_, _) => UpdatePaneButtonLabel();
         navigation.PaneClosed += (_, _) => UpdatePaneButtonLabel();
@@ -93,27 +83,24 @@ public sealed partial class MainWindow : Window
         await vm.Client.Connect();
         await vm.Refresh(); await vm.RefreshConversations();
         ready = true;
-        UpdateMainBrainStatus();
-        navigation.SelectedItem = navigation.MenuItems[0];
-        await ShowPage("chat");
+        var args = Environment.GetCommandLineArgs();
+        var initial = pendingLaunchPage ?? (args.Contains("--midi") ? "midi-process" : args.Contains("--debug") ? "debug" : "chat");
+        await ShowPage(initial);
+        if (page == "chat") input?.Focus(FocusState.Programmatic);
         eventPump = vm.Client.Events(value =>
         {
             DispatcherQueue.TryEnqueue(() => Run(() => OnEvent(value)));
             return Task.CompletedTask;
         }, lifetime.Token, vm.State["event_cursor"]?.GetValue<long>() ?? 0);
-        if (Environment.GetCommandLineArgs().Contains("--midi"))
+        if (args.Contains("--ui-smoke"))
         {
-            await ShowPage("midi-process");
-            if (Environment.GetCommandLineArgs().Contains("--ui-smoke")) await MidiUiSmoke();
+            if (initial == "midi-process") await MidiUiSmoke();
+            else await UiSmoke();
         }
-        else if (Environment.GetCommandLineArgs().Contains("--ui-smoke")) await UiSmoke();
-        else if (Environment.GetCommandLineArgs().Contains("--debug")) await ShowPage("debug");
     }
 
-    private void UpdateMainBrainStatus(bool updateTransientStatus = false)
+    private void UpdateMainBrainStatus()
     {
-        if (updateTransientStatus || (statusText.Text != Locale.Text("Recording") && statusText.Text != Locale.Text("Transcribing")))
-            statusText.Text = Locale.Text("Main model · ") + vm.MainModelName;
         if (chatMainBrain != null) chatMainBrain.Text = Locale.Text("Default main model · ") + vm.MainModelName;
     }
 
@@ -138,12 +125,10 @@ public sealed partial class MainWindow : Window
                 debugCompareSmoke = null;
             }
             renderMidi = null;
+            updateApprovalLayout = null;
             page = id; pageHost.Children.Clear();
-            var selectedPage = navigation.MenuItems.Cast<NavigationViewItem>().First(x => (string)x.Tag == id);
-            syncingNavigation = true;
-            try { navigation.SelectedItem = selectedPage; }
-            finally { syncingNavigation = false; }
-            pageTitle.Text = selectedPage.Content.ToString();
+            SelectRoute(id);
+            if (id == "tools" && notice.ActionButton != null) notice.IsOpen = false;
             switch (id)
             {
                 case "chat": await ChatPage(); break;
@@ -170,8 +155,8 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception error) { ShowError(error.Message); }
     }
-    private void ShowError(string text) { notice.Title = Locale.Text("Action incomplete"); notice.Message = text; notice.Severity = InfoBarSeverity.Error; notice.IsOpen = true; }
-    private void ShowInfo(string text) { notice.Title = "JuiAI Terminal"; notice.Message = text; notice.Severity = InfoBarSeverity.Informational; notice.IsOpen = true; }
+    private void ShowError(string text) { notice.ActionButton = null; notice.Title = Locale.Text("Action incomplete"); notice.Message = text; notice.Severity = InfoBarSeverity.Error; notice.IsOpen = true; }
+    private void ShowInfo(string text) { notice.ActionButton = null; notice.Title = "JuiAI Terminal"; notice.Message = text; notice.Severity = InfoBarSeverity.Informational; notice.IsOpen = true; }
     private void UpdatePaneButtonLabel()
     {
         if (Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(navigation) == 0) return;
@@ -196,7 +181,7 @@ public sealed partial class MainWindow : Window
         refreshShellLanguage();
         await vm.Refresh();
         await vm.RefreshConversations();
-        UpdateMainBrainStatus(true);
+        UpdateMainBrainStatus();
         await ShowPage(page);
     }
 

@@ -6,7 +6,7 @@ namespace JuiAI.ControlCenter;
 
 public partial class App : Application
 {
-    private Window? window;
+    private MainWindow? window;
     public App()
     {
         Locale.Load(Services.JuiClient.FindRoot());
@@ -26,7 +26,12 @@ public partial class App : Application
                 Exit(); return;
             }
             window = new MainWindow();
-            instance.Activated += (_, _) => window.DispatcherQueue.TryEnqueue(() => { window.AppWindow.Show(); window.Activate(); });
+            instance.Activated += (_, activation) => window.DispatcherQueue.TryEnqueue(() =>
+            {
+                window.AppWindow.Show(); window.Activate();
+                if (activation.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launch)
+                    window.HandleLaunch(launch.Arguments);
+            });
             window.Activate();
         }
         catch (Exception error) { RecordFailure(error); Exit(); }
