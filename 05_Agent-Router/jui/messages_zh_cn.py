@@ -177,6 +177,8 @@ MESSAGES = {
     "Use an endpoint without embedded credentials, query or fragment": "端点地址中不可包含凭据、查询参数或片段。",
     "Voice API profiles require an OpenAI-compatible audio endpoint": "语音 API 配置需要兼容 OpenAI 的音频端点。",
     "Wait for maintenance to finish": "请等待维护结束。",
+    "Tasks are still active. Nothing was stopped.": "仍有任务正在执行，程序和主控均未关闭。",
+    "The controller is stopping.": "主控正在关闭。",
     "Wait for tasks, speech and maintenance to finish": "请等待任务、语音处理和维护结束。",
     "Wait for the current audio job or maintenance to finish": "请等待当前音频任务或维护结束。",
     "Whisper CPU runtime or weights are missing": "缺少 Whisper CPU 运行时或模型权重。",

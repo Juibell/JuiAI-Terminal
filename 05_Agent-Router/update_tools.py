@@ -14,6 +14,7 @@ from filelock import FileLock, Timeout
 
 from jui.config import ROOT, STATE, load_settings
 from jui.logs import bounded_log
+from jui.work_gate import work_handle
 
 
 def command(args, *, env=None, cwd=None, timeout=1800, logfile=None):
@@ -299,9 +300,21 @@ def main():
 
 
 if __name__ == "__main__":
+    import pywintypes
+
     try:
         with FileLock(str(STATE / "agent-update.lock"), timeout=0):
-            main()
+            try:
+                activity = work_handle(STATE)
+            except pywintypes.error as error:
+                if error.winerror != 32:
+                    raise
+                print("The controller is shutting down. Update deferred.")
+                raise SystemExit(2) from None
+            try:
+                main()
+            finally:
+                activity.Close()
     except Timeout:
         print("An Agent update/check is already running. No work was repeated.")
         raise SystemExit(2)

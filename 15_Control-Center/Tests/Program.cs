@@ -11,6 +11,23 @@ if (args.Contains("--midi-smoke"))
     return;
 }
 int checks = 0;
+var idleRoot = Directory.CreateTempSubdirectory();
+try
+{
+    var work = new DesktopWork(idleRoot.FullName);
+    var first = work.Enter(); var second = work.Enter();
+    first.Dispose(); first.Dispose();
+    Check(work.Busy, "a remaining task prevents exit after another completes");
+    var path = Path.Combine(idleRoot.FullName, "05_Agent-Router", ".runtime", "desktop-work.lock");
+    try { using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); throw new Exception("Expected busy gate"); }
+    catch (IOException) { Check(true, "controller stop cannot acquire a busy desktop gate"); }
+    second.Dispose();
+    using var shutdown = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    Check(!work.Busy, "idle only after last task");
+    try { using var late = work.Enter(); throw new Exception("Expected shutdown gate"); }
+    catch (IOException) { Check(!work.Busy, "no new task starts during accepted shutdown"); }
+}
+finally { idleRoot.Delete(true); }
 var routes = new ShellNavigation();
 Check(ShellNavigation.Areas.Select(a => a.Id).SequenceEqual(["conversations", "workspace", "models", "audio", "settings"]), "four work areas and a settings footer");
 Check(ShellNavigation.Areas.SelectMany(a => a.Tabs).Select(t => t.Page).Order().SequenceEqual(

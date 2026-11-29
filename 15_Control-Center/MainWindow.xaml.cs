@@ -13,7 +13,8 @@ namespace JuiAI.ControlCenter;
 public sealed partial class MainWindow : Window
 {
     private readonly ControlViewModel vm = new();
-    private readonly AudioService audio = new();
+    private readonly DesktopWork desktopWork;
+    private readonly AudioService audio;
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource speech = new();
     private readonly NavigationView navigation = new() { PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 212, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, IsSettingsVisible = false, IsPaneOpen = true };
@@ -38,12 +39,14 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        desktopWork = new DesktopWork(vm.Client.Root);
+        audio = new AudioService(desktopWork.Enter);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
         if (AppWindow.Presenter is OverlappedPresenter presenter) { presenter.PreferredMinimumWidth = 960; presenter.PreferredMinimumHeight = 640; }
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "JuiAI-Terminal.ico");
         AppWindow.SetIcon(iconPath);
-        tray = new TrayIcon(WindowNative.GetWindowHandle(this), iconPath, () => { AppWindow.Show(); Activate(); }, () => Run(CloseRequested));
-        AppWindow.Closing += (_, e) => { if (!exiting) { e.Cancel = true; Run(CloseRequested); } };
+        tray = new TrayIcon(WindowNative.GetWindowHandle(this), iconPath, () => { AppWindow.Show(); Activate(); }, () => Run(CloseRequested, false));
+        AppWindow.Closing += (_, e) => { if (!exiting) { e.Cancel = true; Run(CloseRequested, false); } };
         var layout = new Grid { RowSpacing = 6, Padding = new Thickness(20, 16, 20, 16) };
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -73,15 +76,18 @@ public sealed partial class MainWindow : Window
         Root.Children.Add(navigation);
         navigation.PaneOpened += (_, _) => UpdatePaneButtonLabel();
         navigation.PaneClosed += (_, _) => UpdatePaneButtonLabel();
-        Root.Loaded += (_, _) => { UpdatePaneButtonLabel(); Run(Initialize); };
+        Root.Loaded += (_, _) => { UpdatePaneButtonLabel(); Run(Initialize, false); };
         Closed += (_, _) => { lifetime.Cancel(); speech.Cancel(); debugCancellation?.Cancel(); audio.Dispose(); tray.Dispose(); vm.Client.Dispose(); };
     }
 
     private async Task Initialize()
     {
         if (ready) return;
-        await vm.Client.Connect();
-        await vm.Refresh(); await vm.RefreshConversations();
+        using (desktopWork.Enter())
+        {
+            await vm.Client.Connect();
+            await vm.Refresh(); await vm.RefreshConversations();
+        }
         ready = true;
         var args = Environment.GetCommandLineArgs();
         var initial = pendingLaunchPage ?? (args.Contains("--midi") ? "midi-process" : args.Contains("--debug") ? "debug" : "chat");
@@ -89,7 +95,7 @@ public sealed partial class MainWindow : Window
         if (page == "chat") input?.Focus(FocusState.Programmatic);
         eventPump = vm.Client.Events(value =>
         {
-            DispatcherQueue.TryEnqueue(() => Run(() => OnEvent(value)));
+            DispatcherQueue.TryEnqueue(() => Run(() => OnEvent(value), false));
             return Task.CompletedTask;
         }, lifetime.Token, vm.State["event_cursor"]?.GetValue<long>() ?? 0);
         if (args.Contains("--ui-smoke"))
@@ -149,9 +155,10 @@ public sealed partial class MainWindow : Window
         finally { navigationLock.Release(); }
     }
 
-    private async void Run(Func<Task> action)
+    private async void Run(Func<Task> action, bool trackWork = true)
     {
-        try { await action(); }
+        if (trackWork && (closing || exiting)) return;
+        try { using var work = trackWork ? desktopWork.Enter() : null; await action(); }
         catch (OperationCanceledException) { }
         catch (Exception error) { ShowError(error.Message); }
     }
@@ -237,26 +244,12 @@ public sealed partial class MainWindow : Window
         if (closing) return; closing = true;
         try
         {
-            if (ready)
+            if (desktopWork.Busy || midiCancellation != null || voiceProcessingSubmitting || debugRecording || debugCancellation != null)
             {
-                await vm.Refresh();
-                if (vm.State["maintenance"]?.GetValue<bool>() == true) { ShowInfo(Locale.Text("An update is still running. Wait until it finishes before exiting.")); return; }
-                var processing = vm.State["voice_processing_running"]?.AsArray() ?? new JsonArray();
-                if (voiceProcessingSubmitting) { ShowInfo(Locale.Text("An audio processing task is being submitted. Please wait before exiting.")); return; }
-                if (vm.State["running"]!.AsArray().Count > 0 || vm.State["debug_running"]?.AsArray().Count > 0 || debugRecording || processing.Count > 0 || midiCancellation != null)
-                {
-                    var result = await new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = ElementTheme.Dark, Title = Locale.Text("A task is still running"), PrimaryButtonText = Locale.Text("Continue in background"), SecondaryButtonText = Locale.Text("Cancel task and exit"), CloseButtonText = Locale.Text("Back"), DefaultButton = ContentDialogButton.Close }.ShowAsync();
-                    if (result == ContentDialogResult.Primary) { tray.Show(); AppWindow.Hide(); return; }
-                    if (result != ContentDialogResult.Secondary) return;
-                    midiCancellation?.Cancel();
-                    if (midiWork != null) await midiWork;
-                    foreach (var id in vm.State["running"]!.AsArray()) await vm.Client.Post($"api/v1/runs/{id}/cancel");
-                    await CancelDebug();
-                    foreach (var id in vm.State["debug_running"]?.AsArray() ?? new JsonArray()) await vm.Client.Post($"api/v1/debug/{id}/cancel");
-                    foreach (var id in processing) await vm.Client.Post($"{VoiceProcessingApi}/jobs/{id}/cancel");
-                }
-                if (vm.Client.OwnsBackend) await vm.Client.Post("api/v1/shutdown");
+                ShowInfo(Locale.Text("Tasks are still active. Nothing was stopped."));
+                return;
             }
+            if (ready || vm.Client.OwnsBackend) await vm.Client.RequestExit();
             exiting = true; Close();
         }
         finally { closing = false; }

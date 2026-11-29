@@ -3,8 +3,9 @@ using NAudio.Wave.SampleProviders;
 
 namespace JuiAI.ControlCenter.Services;
 
-public sealed class AudioService : IDisposable
+public sealed class AudioService(Func<IDisposable> beginWork) : IDisposable
 {
+    private IDisposable? captureLease, playbackLease;
     private WaveInEvent? capture;
     private MemoryStream? recording;
     private WaveFileWriter? writer;
@@ -19,6 +20,12 @@ public sealed class AudioService : IDisposable
     public void Start(int device)
     {
         StopPlayback();
+        captureLease = beginWork();
+        try { StartCapture(device); }
+        catch { capture?.Dispose(); capture = null; writer?.Dispose(); recording?.Dispose(); captureLease.Dispose(); captureLease = null; throw; }
+    }
+    private void StartCapture(int device)
+    {
         recording = new MemoryStream();
         writer = new WaveFileWriter(new NonClosingStream(recording), new WaveFormat(16000, 16, 1));
         recorded = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -39,18 +46,19 @@ public sealed class AudioService : IDisposable
     public async Task<byte[]> Stop()
     {
         if (capture == null || recorded == null) throw new InvalidOperationException(Locale.Text("There is no active recording."));
-        capture.StopRecording();
-        try { return await recorded.Task; }
-        finally { capture.Dispose(); capture = null; writer = null; recording?.Dispose(); recording = null; }
+        try { capture.StopRecording(); return await recorded.Task; }
+        finally { capture.Dispose(); capture = null; writer = null; recording?.Dispose(); recording = null; captureLease?.Dispose(); captureLease = null; }
     }
     public void Play(byte[] wav, int device)
     {
         StopPlayback();
-        playback = new MemoryStream(wav);
-        reader = new WaveFileReader(playback);
-        player = new WaveOutEvent { DeviceNumber = device };
-        player.Init(reader);
-        player.Play();
+        try
+        {
+            playback = new MemoryStream(wav);
+            reader = new WaveFileReader(playback);
+            StartPlayer(reader, device);
+        }
+        catch { StopPlayback(); throw; }
     }
     public void PlayFile(string path, int device)
     {
@@ -59,9 +67,7 @@ public sealed class AudioService : IDisposable
         {
             playback = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             reader = new WaveFileReader(playback);
-            player = new WaveOutEvent { DeviceNumber = device };
-            player.Init(new SampleToWaveProvider16(reader.ToSampleProvider()));
-            player.Play();
+            StartPlayer(new SampleToWaveProvider16(reader.ToSampleProvider()), device);
         }
         catch
         {
@@ -69,10 +75,18 @@ public sealed class AudioService : IDisposable
             throw;
         }
     }
+    private void StartPlayer(IWaveProvider source, int device)
+    {
+        var lease = playbackLease = beginWork();
+        player = new WaveOutEvent { DeviceNumber = device };
+        player.PlaybackStopped += (_, _) => lease.Dispose();
+        player.Init(source); player.Play();
+    }
     public void StopPlayback()
     {
         player?.Stop(); player?.Dispose(); player = null;
         reader?.Dispose(); reader = null; playback?.Dispose(); playback = null;
+        playbackLease?.Dispose(); playbackLease = null;
     }
     public static byte[] LoadRecording(string path)
     {
@@ -111,7 +125,7 @@ public sealed class AudioService : IDisposable
         }
         return output.ToArray();
     }
-    public void Dispose() { capture?.StopRecording(); capture?.Dispose(); StopPlayback(); }
+    public void Dispose() { capture?.StopRecording(); capture?.Dispose(); captureLease?.Dispose(); StopPlayback(); }
     private sealed class NonClosingStream(Stream inner) : Stream
     {
         public override bool CanRead => inner.CanRead;

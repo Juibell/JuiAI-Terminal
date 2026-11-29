@@ -50,6 +50,8 @@ class Control:
         self.active_stage = None
         self.uncertain = False
         self.maintenance = False
+        self.active_requests = 0
+        self.shutdown_handle = None
         for run in self.store.list("run"):
             if run["status"] in {"queued", "running", "waiting_approval"}:
                 self.store.put(

@@ -29,9 +29,13 @@ async def lifespan(app):
     app.state.control = Control(gpu_lock)
     app.state.voice.prepare_native_voice = app.state.control.zonos.close
     yield
-    await app.state.control.close()
-    # Speech is intentionally drained so its transient backend output is cleaned.
-    await asyncio.gather(*app.state.speech, return_exceptions=True)
+    try:
+        await app.state.control.close()
+        await asyncio.gather(*app.state.speech, return_exceptions=True)
+    finally:
+        handle = app.state.control.shutdown_handle
+        if handle is not None:
+            handle.Close()
 
 
 app = FastAPI(
@@ -148,7 +152,20 @@ async def local_boundary(request, call_next):
                 {"detail": translate("Desktop authentication required")},
                 status_code=401,
             )
-    response = await call_next(request)
+    center = getattr(request.app.state, "control", None)
+    path = request.url.path
+    if center and center.shutdown_handle is not None:
+        return JSONResponse({"error": {"code": "stopping", "message": translate("The controller is stopping.")}}, status_code=503)
+    tracked = center is not None and path.startswith(("/api/", "/internal/")) and path not in {
+        "/api/health", "/api/v1/state", "/api/v1/events", "/api/v1/shutdown", "/api/v1/shutdown/status"
+    }
+    if tracked:
+        center.active_requests += 1
+    try:
+        response = await call_next(request)
+    finally:
+        if tracked:
+            center.active_requests -= 1
     response.headers.update(
         {
             "X-Content-Type-Options": "nosniff",

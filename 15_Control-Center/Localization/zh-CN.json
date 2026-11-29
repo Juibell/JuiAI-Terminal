@@ -1,4 +1,6 @@
 {
+  "Tasks are still active. Nothing was stopped.": "仍有任务正在执行，程序和主控均未关闭。",
+  "Cannot verify that the controller is idle. Nothing was stopped.": "无法确认主控空闲，程序和主控均未关闭。",
   "Conversations": "对话",
   "History": "历史记录",
   "Files and Git": "文件与 Git",

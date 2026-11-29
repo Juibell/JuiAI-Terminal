@@ -11,6 +11,7 @@ public sealed class JuiClient : IDisposable
     private readonly HttpClient http;
     private readonly object eventLock = new();
     private CancellationTokenSource? eventConnection;
+    private Process? connectedBackend;
     public string Root { get; } = FindRoot();
     public bool OwnsBackend { get; private set; }
     public JuiClient(HttpMessageHandler? handler = null)
@@ -57,6 +58,35 @@ public sealed class JuiClient : IDisposable
         var token = Encoding.UTF8.GetString(ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser));
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         http.DefaultRequestHeaders.Add("X-Jui-Request", "1");
+        try
+        {
+            var file = Path.Combine(Root, "05_Agent-Router", ".runtime", "workbench-process.json");
+            var record = JsonNode.Parse(await File.ReadAllTextAsync(file));
+            if (record?["Pid"]?.GetValue<int>() is int pid)
+            {
+                var process = Process.GetProcessById(pid);
+                if (process.StartTime.ToUniversalTime().Ticks == record["StartTicks"]?.GetValue<long>())
+                    connectedBackend = process;
+                else process.Dispose();
+            }
+        }
+        catch (Exception e) when (e is IOException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+        { /* No verified process handle: fail closed if the server later becomes unreachable. */ }
+    }
+
+    internal async Task RequestExit()
+    {
+        try
+        {
+            var guard = await Get("api/v1/shutdown/status", 5);
+            if (guard["guard_version"]?.GetValue<int>() != 1 || guard["idle"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException(Locale.Text("Cannot verify that the controller is idle. Nothing was stopped."));
+            if (OwnsBackend) await Post("api/v1/shutdown", seconds: 5);
+        }
+        catch (HttpRequestException e) when (e.InnerException is System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.ConnectionRefused } && connectedBackend?.HasExited == true)
+        { /* The verified controller has already exited; only the idle window remains. */ }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException)
+        { throw new InvalidOperationException(Locale.Text("Cannot verify that the controller is idle. Nothing was stopped."), e); }
     }
 
     public async Task Script(string file, string arguments)
@@ -168,5 +198,5 @@ public sealed class JuiClient : IDisposable
         }
     }
 
-    public void Dispose() => http.Dispose();
+    public void Dispose() { connectedBackend?.Dispose(); http.Dispose(); }
 }

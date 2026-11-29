@@ -21,10 +21,34 @@ public sealed partial class MainWindow
     {
         var directory = Path.Combine(vm.Client.Root, "12_Logs", "ControlCenter-QA", Locale.Language);
         Directory.CreateDirectory(directory);
+        void CheckFields()
+        {
+            var viewer = (ScrollViewer)pageHost.Children.Single();
+            var bounds = new Dictionary<string, Windows.Foundation.Rect>();
+            void Visit(DependencyObject parent)
+            {
+                for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+                {
+                    var node = VisualTreeHelper.GetChild(parent, i);
+                    if (node is FrameworkElement e && AutomationProperties.GetAutomationId(e) is "MidiInput" or "MidiChooseFile" or "MidiChooseFolder")
+                        bounds[AutomationProperties.GetAutomationId(e)] = e.TransformToVisual(viewer).TransformBounds(new(0, 0, e.ActualWidth, e.ActualHeight));
+                    Visit(node);
+                }
+            }
+            Visit(viewer);
+            if (bounds.Count != 3 || bounds["MidiInput"].Left > 3 ||
+                bounds.Values.Any(b => b.Left < -1 || b.Right > viewer.ActualWidth + 1 || b.Width < 40))
+                throw new InvalidOperationException("MIDI controls outside viewport: " + string.Join(", ", bounds));
+        }
         await Task.Delay(500);
+        CheckFields();
         await Snapshot(Path.Combine(directory, "midi-process.png"));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1800, 1000));
+        await Task.Delay(500); CheckFields();
+        await Snapshot(Path.Combine(directory, "midi-process-wide.png"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(960, 720));
         await Task.Delay(500);
+        CheckFields();
         await Snapshot(Path.Combine(directory, "midi-process-narrow.png"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
         var service = new Services.DettatoService(vm.Client.Root);
@@ -36,10 +60,22 @@ public sealed partial class MainWindow
                 writer.WriteSample((float)(0.3 * Math.Sin(2 * Math.PI * (i / 44100 % 2 == 0 ? 440 : 660) * i / 44100)));
         midiWork = ConvertMidi(service, source, run.FullName);
         if (midiCancellation == null) throw new InvalidOperationException("MIDI worker did not start.");
+        await CloseRequested();
+        if (exiting || !AppWindow.IsVisible || midiCancellation?.IsCancellationRequested != false)
+            throw new InvalidOperationException("Close interrupted an active MIDI job.");
+        try
+        {
+            await vm.Client.Get("api/v1/shutdown/status");
+            throw new InvalidDataException("Backend reported idle during MIDI conversion.");
+        }
+        catch (InvalidOperationException e) when (e.Message == Locale.Text("Tasks are still active. Nothing was stopped.")) { }
         await ShowPage("settings"); await ShowPage("midi-process");
         await midiWork;
         if (midiResult == null || !File.Exists(midiResult.File)) throw new InvalidOperationException(midiError ?? "MIDI conversion was interrupted.");
-        await File.WriteAllTextAsync(Path.Combine(directory, "midi-navigation-result.json"), JsonSerializer.Serialize(new { passed = true, tracks = midiResult.Tracks.Length }));
+        await File.WriteAllTextAsync(Path.Combine(directory, "midi-navigation-result.json"), JsonSerializer.Serialize(new {
+            passed = true, windowCloseRefused = true, controllerStopRefused = true,
+            tracks = midiResult.Tracks.Length, midiFile = midiResult.File, finishedUtc = DateTimeOffset.UtcNow
+        }));
     }
 
     private async Task UiSmoke()

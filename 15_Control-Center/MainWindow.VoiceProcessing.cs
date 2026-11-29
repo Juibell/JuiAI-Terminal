@@ -93,8 +93,7 @@ public sealed partial class MainWindow
         columns.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         columns.RowSpacing = 12;
         var content = Stack(intro, columns);
-        content.MaxWidth = 1140;
-        Scrolled(content);
+        AudioForm(content, 1140);
 
         void Render()
         {
@@ -274,6 +273,36 @@ public sealed partial class MainWindow
         grid.Children.Add(left);
         Grid.SetColumn(right, 1);
         grid.Children.Add(right);
+        if (rightWidth.IsAuto)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.SizeChanged += (_, e) =>
+            {
+                bool stacked = e.NewSize.Width < 470;
+                grid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : GridLength.Auto;
+                grid.ColumnSpacing = stacked ? 0 : 12;
+                grid.RowSpacing = stacked ? 6 : 0;
+                Grid.SetColumn(right, stacked ? 0 : 1);
+                Grid.SetRow(right, stacked ? 1 : 0);
+                right.HorizontalAlignment = HorizontalAlignment.Left;
+                right.VerticalAlignment = VerticalAlignment.Bottom;
+            };
+        }
         return grid;
+    }
+
+    private void AudioForm(FrameworkElement form, double maxWidth)
+    {
+        // Measure against the page viewport, not a long path's desired width.
+        var viewer = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Left, Content = form };
+        form.HorizontalAlignment = HorizontalAlignment.Left;
+        form.Margin = new Thickness(0, 4, 0, 16);
+        void Fit(double width) => form.Width = Math.Clamp(width - 16, 0, maxWidth);
+        Fit(pageHost.ActualWidth);
+        viewer.SizeChanged += (_, e) => Fit(e.NewSize.Width);
+        pageHost.Children.Add(viewer);
     }
 }

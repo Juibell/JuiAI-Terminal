@@ -21,7 +21,24 @@ if ($Action -in @('Stop','Status')) {
     $item = Get-RecordedProcess
     if ($Action -eq 'Status') { [pscustomobject]@{ Running=[bool]$item; Url=$url; Pid=$item.Id }; return }
     if ($item) {
-        $item.Kill()
+        $listener = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+        if ($listener.Count -ne 1 -or $listener[0].OwningProcess -ne $item.Id -or $listener[0].LocalAddress -ne '127.0.0.1') {
+            throw (Get-JuiText 'Cannot verify the controller. Nothing was stopped.' '无法确认主控身份，未停止任何进程。')
+        }
+        Add-Type -AssemblyName System.Security
+        $encrypted = [IO.File]::ReadAllBytes((Join-Path $app '.runtime\vault\desktop-auth.bin'))
+        $token = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $headers = @{ Authorization = 'Bearer ' + [Text.Encoding]::UTF8.GetString($token); 'X-Jui-Request' = '1' }
+        try {
+            $guard = Invoke-RestMethod ($url + 'api/v1/shutdown/status') -Headers $headers -TimeoutSec 5 -MaximumRedirection 0
+            if ($guard.guard_version -ne 1 -or !$guard.idle) { throw 'An idle controller is required.' }
+            $null = Invoke-RestMethod ($url + 'api/v1/shutdown') -Method Post -Headers $headers -ContentType 'application/json' -Body '{}' -TimeoutSec 5 -MaximumRedirection 0
+        } catch {
+            throw (Get-JuiText 'Stop refused: active tasks or controller state could not be verified. No process was killed.' '停止被拒绝：仍有任务或无法确认主控状态，未强制结束任何进程。')
+        } finally {
+            [Array]::Clear($token,0,$token.Length)
+            $headers.Clear()
+        }
         if (-not $item.WaitForExit(15000)) { throw (Get-JuiText 'The local backend did not stop.' '本地后端未能停止。') }
     }
     if (Test-Path -LiteralPath $recordPath) { Remove-Item -LiteralPath $recordPath }

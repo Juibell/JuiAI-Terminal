@@ -68,6 +68,57 @@ def client(center, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("activity", ["chat", "debug", "speech", "audio", "approval", "update", "request"])
+def test_shutdown_refuses_active_work(client, center, monkeypatch, activity):
+    server = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(app.state, "server", server, raising=False)
+    if activity == "chat":
+        center.workers["queued"] = object()
+    elif activity == "debug":
+        center.debug_workers["debug"] = object()
+    elif activity == "speech":
+        center.voice_workers.add(object())
+    elif activity == "audio":
+        monkeypatch.setattr(type(center.voice_processing), "running", property(lambda _: ["audio-job"]))
+    elif activity == "approval":
+        center.broker.pending["approval"] = object()
+    elif activity == "update":
+        center.maintenance = True
+    else:
+        center.active_requests = 1
+    assert client.get("/api/v1/shutdown/status").status_code == 409
+    assert client.post("/api/v1/shutdown").status_code == 409
+    assert not server.should_exit and center.shutdown_handle is None
+
+
+def test_shutdown_requires_last_desktop_lease_and_closes_admission(client, center, monkeypatch):
+    from contextlib import ExitStack
+
+    from jui.work_gate import work_handle
+
+    server = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(app.state, "server", server, raising=False)
+    def lease():
+        return work_handle(center.store.directory)
+    with ExitStack() as first:
+        first.callback(lease().Close)
+        with ExitStack() as second:
+            second.callback(lease().Close)
+            assert client.post("/api/v1/shutdown").status_code == 409
+        assert client.post("/api/v1/shutdown").status_code == 409
+    assert client.get("/api/v1/shutdown/status").json() == {"guard_version": 1, "idle": True}
+    assert not server.should_exit
+    assert client.post("/api/v1/shutdown").json()["stopping"]
+    try:
+        assert server.should_exit
+        assert client.post("/api/v1/conversations", json={}).status_code == 503
+        import pywintypes
+        with pytest.raises(pywintypes.error):
+            lease()
+    finally:
+        center.shutdown_handle.Close()
+
+
 def test_public_first_start_has_no_placeholder_models(tmp_path, monkeypatch):
     from jui import control_store
 

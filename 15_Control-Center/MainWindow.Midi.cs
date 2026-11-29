@@ -42,6 +42,9 @@ public sealed partial class MainWindow
         {
             midiOutput = await PickFolder() ?? midiOutput; renderMidi?.Invoke();
         });
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(input, "MidiInput");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(selectFile, "MidiChooseFile");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(selectFolder, "MidiChooseFolder");
         var status = Text("", 14);
         var progress = new ProgressBar { IsIndeterminate = true };
         var start = new Button { Content = Locale.Text("Start transcription"), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
@@ -49,8 +52,7 @@ public sealed partial class MainWindow
         var results = Stack();
         var body = Stack(title, runtime, VoiceProcessingColumns(input, selectFile, GridLength.Auto),
             VoiceProcessingColumns(folder, selectFolder, GridLength.Auto), Row(start, cancel), status, progress, results);
-        body.MaxWidth = 900; body.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Scrolled(body);
+        AudioForm(body, 900);
 
         void Render()
         {
@@ -83,7 +85,7 @@ public sealed partial class MainWindow
         }
         start.Click += (_, _) =>
         {
-            if (midiCancellation == null && midiInput != null && midiOutput != null)
+            if (!closing && midiCancellation == null && midiInput != null && midiOutput != null)
                 midiWork = ConvertMidi(service, midiInput, midiOutput);
         };
         cancel.Click += (_, _) => { midiCancellation?.Cancel(); midiStatus = "Cancelling transcription…"; renderMidi?.Invoke(); };
@@ -94,7 +96,7 @@ public sealed partial class MainWindow
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         midiCancellation = cts; midiResult = null; midiError = null; midiStatus = "Transcribing tracks…"; renderMidi?.Invoke();
-        try { midiResult = await service.ConvertAsync(input, folder, cts.Token); midiStatus = "Transcription complete"; }
+        try { using var work = desktopWork.Enter(); midiResult = await service.ConvertAsync(input, folder, cts.Token); midiStatus = "Transcription complete"; }
         catch (OperationCanceledException) { midiStatus = "Transcription cancelled"; }
         catch (Exception error) { midiError = error.Message; }
         finally { midiCancellation = null; renderMidi?.Invoke(); }

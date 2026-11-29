@@ -22,25 +22,43 @@ from .control_voice import (
     transcribe as voice_transcribe,
 )
 from .language import localize_error, localize_update
+from .work_gate import work_handle
 
 router = APIRouter(prefix="/api/v1")
 internal = APIRouter(prefix="/internal")
 
 
+def shutdown_gate(c):
+    import pywintypes
+
+    idle(c)
+    if c.active_requests or c.active_stage or c.broker.pending or c.gpu_lock.locked():
+        raise HTTPException(409, "Tasks are still active. Nothing was stopped.")
+    # A desktop activity holds a shared handle until completion, including local-only MIDI.
+    try:
+        return work_handle(c.store.directory, exclusive=True)
+    except pywintypes.error as error:
+        if error.winerror == 32:
+            raise HTTPException(409, "Tasks are still active. Nothing was stopped.") from None
+        raise
+
+
+@router.get("/shutdown/status")
+async def shutdown_status(request: Request):
+    shutdown_gate(control(request)).Close()
+    return {"guard_version": 1, "idle": True}
+
+
 @router.post("/shutdown")
 async def shutdown(request: Request):
     c = control(request)
-    if c.maintenance:
-        raise HTTPException(409, "Wait for maintenance to finish")
     server = getattr(request.app.state, "server", None)
     if server is None:
         raise HTTPException(409, "This server does not support managed shutdown")
 
-    async def stop():
-        await asyncio.sleep(0.3)
-        server.should_exit = True
-
-    asyncio.create_task(stop())
+    # No await between checking, acquiring the exclusive gate and closing admission.
+    c.shutdown_handle = shutdown_gate(c)
+    server.should_exit = True
     return {"stopping": True}
 
 
@@ -97,7 +115,7 @@ async def events(request: Request, after: int = 0):
     async def stream():
         cursor = after
         heartbeat = 0
-        while not await request.is_disconnected():
+        while c.shutdown_handle is None and not await request.is_disconnected():
             rows = c.store.events(cursor)
             for event in rows:
                 cursor = event["seq"]

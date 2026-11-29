@@ -18,6 +18,8 @@ The app opens in English on a fresh installation. Choose **Settings → General 
 
 The sidebar has four work areas: **Conversations**, **Workspace**, **Models and agents**, and **Audio studio**. Settings stays at the bottom. Each area remembers its last tab until you close the app. A normal launch opens Chat; `Start-JuiAI.ps1 -Midi` opens MIDI Process directly.
 
+Closing the window or stopping the controller does not cancel tasks. While chat, speech, MIDI, agent work or maintenance is pending or running, the app stays open. Wait for completion or cancel the task on its own page, then close again. The controller stop script uses the same idle check.
+
 ## Connect your first model
 
 1. In **Models and agents**, open **Models and connections → Provider connections → Add connection**. Choose the protocol, enter the endpoint URL and supply an API key if your provider requires one. For a local OpenAI-compatible server, use its loopback URL with the API base path, for example `http://127.0.0.1:1234/v1`.
