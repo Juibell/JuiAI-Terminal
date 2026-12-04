@@ -8,6 +8,10 @@ STATE = APP / ".runtime"
 WORKSPACE = ROOT / "14_Workspace"
 
 
+def router_python():
+    return APP / ("python/python.exe" if (APP / "bundled-python.txt").is_file() else ".venv/Scripts/python.exe")
+
+
 def load_settings():
     settings = json.loads((APP / "settings.json").read_text(encoding="utf-8-sig"))
     # Portable configuration paths are relative to the extracted application.

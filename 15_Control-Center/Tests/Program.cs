@@ -31,7 +31,7 @@ finally { idleRoot.Delete(true); }
 var routes = new ShellNavigation();
 Check(ShellNavigation.Areas.Select(a => a.Id).SequenceEqual(["conversations", "workspace", "models", "audio", "settings"]), "four work areas and a settings footer");
 Check(ShellNavigation.Areas.SelectMany(a => a.Tabs).Select(t => t.Page).Order().SequenceEqual(
-    new[] { "chat", "history", "agents", "models", "debug", "workspace", "memory", "voice", "voice-processing", "midi-process", "tools", "updates", "settings" }.Order()), "all thirteen existing destinations map exactly once");
+    new[] { "chat", "history", "agents", "models", "debug", "local-studio", "workspace", "memory", "voice", "voice-processing", "system-captions", "midi-process", "tools", "updates", "settings" }.Order()), "all destinations map exactly once");
 Check(ShellNavigation.Areas.Select(a => routes.Resume(a.Id)).SequenceEqual(["chat", "workspace", "models", "voice-processing", "settings"]), "area landing pages");
 foreach (var (leaf, area) in new[] { ("midi-process","audio"), ("history","conversations"), ("debug","models"), ("tools","settings") })
     Check(routes.Visit(leaf).Id == area && routes.Resume(area) == leaf, "explicit route and restore: " + leaf);

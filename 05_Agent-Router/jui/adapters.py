@@ -1,3 +1,5 @@
+import asyncio
+
 import httpx
 
 from .config import load_secrets, load_settings
@@ -22,39 +24,43 @@ class Adapters:
             return {"auth": ("opencode", self.secrets[agent])}
         return {"headers": {"Authorization": "Bearer " + self.secrets[agent]}}
 
-    async def health(self):
-        health = {}
+    async def health(self, *, include_model=True):
+        urls = dict(self.settings["services"])
+        if include_model:
+            urls["model"] = self.settings["model"]["base_url"].removesuffix("/v1")
         async with httpx.AsyncClient(timeout=4, trust_env=False) as client:
-            for name, url in {
-                "model": self.settings["model"]["base_url"].removesuffix("/v1"),
-                **self.settings["services"],
-            }.items():
+
+            async def probe(name, url):
                 try:
-                    if name == "model":
-                        response = await client.get(
-                            url + "/props",
-                            headers={
-                                "Authorization": "Bearer " + self.secrets["model_key"]
-                            },
-                        )
-                        response.raise_for_status()
-                        context = (
-                            response.json()
-                            .get("default_generation_settings", {})
-                            .get("n_ctx", 0)
-                        )
-                        health[name] = {
-                            "ready": context >= self.settings["model"]["context"],
-                            "context": context,
-                        }
-                    else:
+                    async with asyncio.timeout(4):
+                        if name == "model":
+                            response = await client.get(
+                                url + "/props",
+                                headers={
+                                    "Authorization": "Bearer "
+                                    + self.secrets["model_key"]
+                                },
+                            )
+                            response.raise_for_status()
+                            context = (
+                                response.json()
+                                .get("default_generation_settings", {})
+                                .get("n_ctx", 0)
+                            )
+                            return name, {
+                                "ready": context >= self.settings["model"]["context"],
+                                "context": context,
+                            }
                         path = "/global/health" if name == "opencode" else "/v1/models"
                         response = await client.get(url + path, **self.auth(name))
                         response.raise_for_status()
-                        health[name] = {"ready": True}
+                        return name, {"ready": True}
+                except (TimeoutError, httpx.TimeoutException):
+                    return name, {"ready": False, "timed_out": True}
                 except (httpx.HTTPError, ValueError):
-                    health[name] = {"ready": False}
-        return health
+                    return name, {"ready": False}
+
+            return dict(await asyncio.gather(*(probe(k, u) for k, u in urls.items())))
 
     async def run(self, agent, prompt, task_id, stage, system=None):
         system = system or SYSTEM

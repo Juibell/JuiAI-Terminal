@@ -43,7 +43,12 @@ $lockPath = Join-Path $runtime 'setup.lock'
 try { $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
 catch [IO.IOException] { throw (Get-JuiText 'Another JuiAI Terminal setup is in progress. Open the app after it finishes.' '另一个 JuiAI Terminal 实例正在初始化。请等待完成后再打开应用。') }
 try {
-    $ready = (Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $marker) -and ((Get-Content -Raw -LiteralPath $marker).Trim() -eq $hash)
+    $bundled = Test-Path -LiteralPath (Join-Path $router 'bundled-python.txt') -PathType Leaf
+    if ($bundled) {
+        $python = Join-Path $router 'python\python.exe'
+        if (!(Test-Path -LiteralPath $python -PathType Leaf)) {throw (Get-JuiText 'The bundled Python is missing. Extract the entire Windows ZIP again.' '缺少内置运行时，请重新解压完整 Windows 发行包。')}
+    }
+    $ready = $bundled -or ((Test-Path -LiteralPath $python) -and (Test-Path -LiteralPath $marker) -and ((Get-Content -Raw -LiteralPath $marker).Trim() -eq $hash))
     if (-not $ready) {
         $uv = Resolve-Uv
         Write-Host (Get-JuiText 'Preparing Python 3.12 and the locked backend dependencies. First-time setup requires an internet connection.' '正在准备 Python 3.12 和后端依赖。首次安装需要联网。')

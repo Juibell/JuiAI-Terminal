@@ -59,7 +59,11 @@ public sealed partial class MainWindow
         var grid = new Grid { Padding = new Thickness(0, 12, 0, 12), ColumnSpacing = 16, BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
         grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.Children.Add(content); Grid.SetColumn(commands, 1); grid.Children.Add(commands); return grid;
     }
-    private async Task ReloadPage() { await vm.Refresh(); UpdateMainBrainStatus(); await ShowPage(page); }
+    private async Task ReloadPage()
+    {
+        if (page == "agents") { await ShowPage(page); return; }
+        await vm.Refresh(); UpdateMainBrainStatus(); await ShowPage(page);
+    }
     private async Task ProviderDialog(JsonNode? old = null)
     {
         if (old?["id"]?.ToString() is "bonsai" or "fish" or "firered" or "zonos3") { ShowInfo(Locale.Text("Add your own connection or model profile to customize built-in settings.")); return; }

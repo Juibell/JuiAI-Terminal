@@ -16,6 +16,8 @@ dependencies = [
   "pywin32>=310; sys_platform == 'win32'",
   "litellm-core==1.109.1",
   "filelock>=3.18,<5",
+  "pillow>=12.1,<14",
+  "sounddevice>=0.5,<0.6",
 ]
 
 [dependency-groups]

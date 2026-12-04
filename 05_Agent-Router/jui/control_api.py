@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .config import APP, ROOT, load_secrets, load_settings
+from .config import APP, ROOT, load_secrets, load_settings, router_python
 from .control_local_models import MANAGED_MODELS
 from .control_models import cloud_guard, endpoint, search
 from .control_store import AGENTS, ROLES
@@ -75,7 +75,9 @@ def idle(c):
         or c.voice_workers
         or c.debug_workers
         or c.voice_processing.running
+        or getattr(getattr(c, "studio", None), "running", [])
         or c.maintenance
+        or (getattr(c, "caption_session", None) and not c.caption_session.task.done())
     ):
         raise HTTPException(409, "Wait for tasks, speech and maintenance to finish")
 
@@ -523,15 +525,36 @@ async def approval_decision(identity: str, body: DecisionInput, request: Request
 @router.get("/services")
 async def services(request: Request):
     c = control(request)
-    health = await c.adapters.health()
+    # Rapid navigation must not start a new set of probes while one is in flight.
+    task = getattr(c, "service_overview_task", None)
+    if task is None or task.done():
+        c.service_overview_task = task = asyncio.create_task(_service_overview(c))
+    return await asyncio.shield(task)
+
+
+async def _service_overview(c):
     settings = load_settings()
     from update_tools import installed_versions
+    has_zonos = any(p["id"] == "zonos3" for p in c.store.list("provider"))
 
-    versions = await asyncio.to_thread(installed_versions, settings)
+    async def zonos_health():
+        try:
+            return (await asyncio.wait_for(c.zonos.ready(), 3), False) if has_zonos else (False, False)
+        except (TimeoutError, httpx.TimeoutException):
+            return False, True
+        except (httpx.HTTPError, ValueError, KeyError):
+            return False, False
+
+    health, versions, (zonos_ready, zonos_timeout) = await asyncio.gather(
+        c.adapters.health(include_model=False),
+        asyncio.to_thread(installed_versions, settings, git_timeout=1.5),
+        zonos_health(),
+    )
     result = [
         {
             "id": name,
             "ready": health.get(name, {}).get("ready", False),
+            "timed_out": health.get(name, {}).get("timed_out", False),
             "owned": name in c.runtime.instances,
             "path": settings["executables"][name],
             "version": versions.get(name, versions.get("hermes_commit", "unknown")),
@@ -539,17 +562,13 @@ async def services(request: Request):
         }
         for name in AGENTS
     ]
-    if any(p["id"] == "zonos3" for p in c.store.list("provider")):
+    if has_zonos:
         from .zonos import executable
-
-        try:
-            ready = await c.zonos.ready()
-        except (httpx.HTTPError, ValueError, KeyError):
-            ready = False
         result.append(
             {
                 "id": "zonos3",
-                "ready": ready,
+                "ready": zonos_ready,
+                "timed_out": zonos_timeout,
                 "owned": c.zonos.owned,
                 "path": str(executable()),
                 "version": "ZONOS3-Mini / 96d9e0ec",
@@ -715,7 +734,7 @@ async def update_job(c, identity, apply):
         c.store.put("update", {"id": identity, "status": "running", "apply": apply})
         c.emit("update", id=identity, status="running", apply=apply)
         process = await asyncio.create_subprocess_exec(
-            str(APP / ".venv/Scripts/python.exe"),
+            str(router_python()),
             str(APP / "update_tools.py"),
             *(["--apply"] if apply else []),
             stdout=asyncio.subprocess.PIPE,

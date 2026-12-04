@@ -16,6 +16,8 @@ from .control_api import internal as control_internal
 from .control_api import router as control_router
 from .control_debug import router as debug_router
 from .control_voice_processing import router as voice_processing_router
+from .local_studio import router as studio_router
+from .system_captions import router as captions_router
 from .language import active_language, negotiate_language, translate
 from .voice import Voice
 
@@ -316,4 +318,6 @@ async def memory_preference(body: MemoryPreference, request: Request):
 app.include_router(control_router)
 app.include_router(debug_router)
 app.include_router(voice_processing_router)
+app.include_router(studio_router)
+app.include_router(captions_router)
 app.include_router(control_internal)

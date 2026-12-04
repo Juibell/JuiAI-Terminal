@@ -60,8 +60,8 @@ internal static class Program
             window.AutoScaleMode = AutoScaleMode.Dpi;
             window.ClientSize = new Size(400, 94);
             var label = new Label { Left = 16, Top = 12, Width = 372, Height = 40,
-                Text = Localized("Preparing the local Python environment.\r\nFirst-time setup may take a few minutes.",
-                    "正在准备本地 Python 环境。\r\n首次设置可能需要几分钟。") };
+                Text = Localized("Preparing your local workspace and starting JuiAI Terminal.",
+                    "正在初始化本机工作区并启动 JuiAI Terminal。") };
             var progress = new ProgressBar { Left = 16, Top = 61, Width = 368, Height = 12,
                 Style = ProgressBarStyle.Marquee };
             window.Controls.Add(label);

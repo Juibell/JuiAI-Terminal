@@ -6,7 +6,7 @@ import secrets
 import httpx
 import yaml
 
-from .config import APP, STATE, load_settings
+from .config import APP, STATE, load_settings, router_python
 from .credentials import private_directory
 from .runtime import Runtime
 
@@ -47,7 +47,7 @@ class NativeRuntimes:
         base = f"http://127.0.0.1:{settings['port']}/internal/model/v1"
         token = self.tokens[agent]
         mcp = {
-            "command": str(APP / ".venv/Scripts/python.exe"),
+            "command": str(router_python()),
             "args": [str(APP / "control_mcp.py")],
             "cwd": str(APP),
             "env": {

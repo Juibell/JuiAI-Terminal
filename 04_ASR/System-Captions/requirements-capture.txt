@@ -1,0 +1,2 @@
+pyaudiowpatch==0.2.12.9
+webrtcvad-wheels==2.0.14.post1

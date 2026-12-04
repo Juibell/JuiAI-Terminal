@@ -17,6 +17,53 @@ namespace JuiAI.ControlCenter;
 
 public sealed partial class MainWindow
 {
+    private async Task StudioUiSmoke()
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(vm.Client.Root,"12_Logs","ControlCenter-QA",Locale.Language)).FullName;
+        FrameworkElement? Find(DependencyObject parent, string id) {
+            for(int i=0; i<VisualTreeHelper.GetChildrenCount(parent);i++) {
+                var child=VisualTreeHelper.GetChild(parent,i);
+                if(child is FrameworkElement e && AutomationProperties.GetAutomationId(e)==id) return e;
+                if(Find(child,id) is { } nested) return nested;
+            }
+            return null;
+        }
+        await Task.Delay(600);
+        if (StudioPending(studioJob)) return;
+        if (Environment.GetCommandLineArgs().Contains("--lumine")) {
+            for(int i=0;i<100 && Find(pageHost,"LumineGameWindow") is not ComboBox {IsEnabled:true};i++) await Task.Delay(50);
+            if(Find(pageHost,"LumineGameWindow") is not ComboBox {IsEnabled:true})
+                throw new InvalidOperationException("Game window enumeration did not complete");
+            if(Find(pageHost,"LumineLibrary") is not Expander gameLibrary || Find(pageHost,"LumineAddGame") is not Button)
+                throw new InvalidOperationException("Game library controls missing");
+            gameLibrary.IsExpanded=true;
+            await Task.Delay(300);
+            await Snapshot(Path.Combine(directory,"lumine-library.png"));
+            gameLibrary.IsExpanded=false;
+            if(studioTool!="lumine2" || studioMode!="game-play" || Find(pageHost,"LumineStartGame") is not Button { IsEnabled:false } ||
+               Find(pageHost,"StudioMode") is not ComboBox modes || modes.Items.Count!=5)
+                throw new InvalidOperationException("Lumine2 operations or start guard unavailable");
+            await Snapshot(Path.Combine(directory,"lumine-game.png"));
+            modes.SelectedItem=modes.Items.OfType<ViewModels.Choice>().Single(c=>c.Id=="frame-compare");
+            await Task.Delay(300);
+            if(studioMode!="frame-compare" || Find(pageHost,"LumineInstruction") is not TextBox || Find(pageHost,"StudioRun") is not Button {IsEnabled:false})
+                throw new InvalidOperationException("Comparison fields unavailable");
+            await Snapshot(Path.Combine(directory,"lumine-comparison.png"));
+            if(Find(pageHost,"StudioMode") is ComboBox ops) ops.SelectedItem=ops.Items.OfType<ViewModels.Choice>().Single(c=>c.Id=="game-play");
+            return;
+        }
+        if(Find(pageHost,"StudioText") is not TextBox entry || Find(pageHost,"StudioRun") is not Button run)
+            throw new InvalidOperationException("Local runner controls missing");
+        entry.Text="The meeting starts at nine tomorrow morning.";
+        for(int i=0;!run.IsEnabled && i<20;i++) await Task.Delay(50);
+        ((IInvokeProvider)new ButtonAutomationPeer(run)).Invoke();
+        for(int i=0;i<600 && studioJob?["status"]?.ToString() is not ("completed" or "failed");i++)
+            await Task.Delay(500);
+        if(studioJob?["status"]?.ToString()!="completed" || string.IsNullOrWhiteSpace(studioJob["result"]?.ToString()))
+            throw new InvalidOperationException("Local runner smoke failed: "+studioJob?["error"]);
+        await Task.Delay(400); await Snapshot(Path.Combine(directory,"local-studio.png"));
+        await File.WriteAllTextAsync(Path.Combine(directory,"local-studio-smoke.json"), studioJob.ToJsonString());
+    }
     private async Task MidiUiSmoke()
     {
         var directory = Path.Combine(vm.Client.Root, "12_Logs", "ControlCenter-QA", Locale.Language);

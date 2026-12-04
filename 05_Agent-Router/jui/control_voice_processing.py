@@ -45,7 +45,7 @@ AUDIO_EXTENSIONS = {
 BOOTSTRAP = """
 import os, runpy, sys
 print(os.getpid(), flush=True)
-if sys.stdin.buffer.read(1) != b'1':
+if os.read(0, 1) != b'1':
     raise SystemExit(1)
 sys.argv = sys.argv[1:]
 sys.path.insert(0, os.path.dirname(sys.argv[0]))
@@ -113,12 +113,12 @@ def local_path(value, *, directory=False):
     )
 
 
-async def run_worker(script, args, on_line=None):
+async def run_worker(script, args, on_line=None, *, python=None, cwd=None, payload=None):
     env = child_environment()
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     launch = asyncio.create_task(
         asyncio.create_subprocess_exec(
-            str(PYTHON),
+            str(python or PYTHON),
             "-X",
             "utf8",
             "-I",
@@ -127,7 +127,7 @@ async def run_worker(script, args, on_line=None):
             BOOTSTRAP,
             str(script),
             *map(str, args),
-            cwd=DIRECTORY,
+            cwd=cwd or DIRECTORY,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -144,6 +144,8 @@ async def run_worker(script, args, on_line=None):
         if os.name == "nt":
             job = own_windows_job(int(pid))
         process.stdin.write(b"1")
+        if payload is not None:
+            process.stdin.write(json.dumps(payload, ensure_ascii=True).encode("ascii"))
         await process.stdin.drain()
         process.stdin.close()
 

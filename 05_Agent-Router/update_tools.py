@@ -69,7 +69,7 @@ def version_file(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))["version"]
 
 
-def installed_versions(settings=None):
+def installed_versions(settings=None, *, git_timeout=15):
     settings = settings or load_settings()
     exe = settings["executables"]
     result = {}
@@ -91,7 +91,7 @@ def installed_versions(settings=None):
                 "--short",
                 "HEAD",
             ],
-            timeout=15,
+            timeout=git_timeout,
         )
         result["hermes"] = command(
             [
@@ -102,7 +102,7 @@ def installed_versions(settings=None):
                 "--tags",
                 "--always",
             ],
-            timeout=15,
+            timeout=git_timeout,
         )
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         result["hermes"] = "unknown"

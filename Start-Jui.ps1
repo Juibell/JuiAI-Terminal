@@ -55,11 +55,16 @@ if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCon
 & (Join-Path $PSScriptRoot 'Initialize-Terminal.ps1')
 [void][IO.Directory]::CreateDirectory($logs)
 $venvPython = Join-Path $app '.venv\Scripts\python.exe'
+if (Test-Path -LiteralPath (Join-Path $app 'bundled-python.txt') -PathType Leaf) {
+    $basePython = Join-Path $app 'python\python.exe'
+    $arguments = @('-B', '-X', 'utf8', ('"' + (Join-Path $app 'serve.py') + '"'))
+} else {
 # Launch the actual interpreter so the process record identifies the server on Windows.
 $basePython = & $venvPython -c 'import sys; print(sys._base_executable)'
 if ($LASTEXITCODE -ne 0) { throw (Get-JuiText 'Could not resolve the backend interpreter.' '无法找到后端使用的 Python 解释器。') }
 $bootstrap = 'import site,runpy,sys; site.addsitedir(sys.argv[1]); sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name="__main__")'
 $arguments = @('-s', '-c', ('"' + $bootstrap.Replace('"','\"') + '"'), ('"' + (Join-Path $app '.venv\Lib\site-packages') + '"'), ('"' + (Join-Path $app 'serve.py') + '"'))
+}
 $previousNative = $env:JUI_NATIVE
 try {
     $env:JUI_NATIVE = '1'

@@ -10,7 +10,13 @@
 /02_Models/Dettato/*
 !/02_Models/Dettato/Install-Dettato.ps1
 /03_TTS/
-/04_ASR/
+/04_ASR/*
+!/04_ASR/System-Captions/
+/04_ASR/System-Captions/*
+!/04_ASR/System-Captions/*.py
+!/04_ASR/System-Captions/requirements-capture.txt
+/05_Agent-Router/python/
+/05_Agent-Router/bundled-python.txt
 /12_Logs/
 /13_Backups/
 /14_Workspace/

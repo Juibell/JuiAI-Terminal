@@ -5,7 +5,7 @@ import secrets
 
 import yaml
 
-from jui.config import APP, STATE, WORKSPACE
+from jui.config import APP, STATE, WORKSPACE, router_python
 from jui.credentials import private_directory
 from jui.language import saved_language, translate
 
@@ -39,7 +39,7 @@ def main():
     for name in ("openclaw", "hermes", "opencode"):
         (STATE / name).mkdir(exist_ok=True)
     WORKSPACE.mkdir(exist_ok=True)
-    python = str(APP / ".venv/Scripts/python.exe")
+    python = str(router_python())
     mcp_script = str(APP / "mcp_server.py")
     mcp = {"command": python, "args": [mcp_script], "cwd": str(APP)}
     model = settings["model"]

@@ -9,8 +9,8 @@ internal sealed class ShellNavigation
     [
         new("conversations", "Conversations", new("chat", "Chat"), new("history", "History")),
         new("workspace", "Workspace", new("workspace", "Files and Git"), new("memory", "Memory")),
-        new("models", "Models and agents", new("models", "Models and connections"), new("agents", "Agents"), new("debug", "Test model")),
-        new("audio", "Audio studio", new("voice-processing", "Audio processing"), new("midi-process", "MIDI Process")),
+        new("models", "Models and agents", new("models", "Models and connections"), new("agents", "Agents"), new("debug", "Test model"), new("local-studio", "Local runner")),
+        new("audio", "Audio studio", new("voice-processing", "Audio processing"), new("system-captions", "System captions"), new("midi-process", "MIDI Process")),
         new("settings", "Settings", new("settings", "General and diagnostics"), new("voice", "Search and voice"), new("tools", "Tools and approvals"), new("updates", "Check for updates"))
     ];
     private readonly Dictionary<string, string> lastPage = [];

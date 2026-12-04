@@ -10,16 +10,86 @@ public sealed partial class MainWindow
     private static string DisplayVersion(JsonNode? version) =>
         version?.ToString() == "unknown" ? Locale.Status("unknown") : version?.ToString() ?? "";
 
-    private async Task AgentsPage()
+    private CancellationTokenSource? agentStatusLoad;
+    private JsonArray? lastServices;
+
+    private void AgentsPage()
     {
-        var services = (await vm.Client.Get("api/v1/services")).AsArray();
-        var body = new StackPanel { Spacing = 16 };
-        foreach (var item in services)
+        var status = Text(Locale.Text("Checking local services…"));
+        var spinner = new ProgressRing { IsActive = true, Width = 18, Height = 18 };
+        var rows = new StackPanel { Spacing = 16 };
+        var retry = Command(Locale.Text("Retry"), Symbol.Refresh, () => ShowPage("agents"));
+        retry.Visibility = Visibility.Collapsed;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(status, "AgentStatusSummary");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(rows, "AgentStatusRows");
+        Scrolled(Stack(Row(spinner, status, retry), rows));
+        if (lastServices != null)
+            RenderAgentRows(rows, lastServices, false);
+        else
+            foreach (var id in new[] { "openclaw", "opencode", "hermes" }) rows.Children.Add(Text(id, 19));
+
+        var load = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        agentStatusLoad = load;
+        _ = Load();
+
+        async Task Load()
         {
-            var value = item!; var id = value["id"]!.ToString();
-            body.Children.Add(ItemRow(Stack(Text(id, 19), Text($"{DisplayVersion(value["version"])} · {(value["ready"]!.GetValue<bool>() ? Locale.Text("Reachable") : Locale.Text("Disconnected"))} · {(value["owned"]!.GetValue<bool>() ? Locale.Text("Managed by this app") : Locale.Text("Unmanaged"))}"), Text(value["path"]!.ToString())), Row(Command(Locale.Text("Start"), Symbol.Play, async () => { await vm.Client.Post("api/v1/services/" + id, new { action = "start" }); await ShowPage("agents"); }), Icon(Symbol.Stop, Locale.Text("Stop managed service"), async () => { if (await Confirm(Locale.Text("Stop service"), Locale.Text("Stop the app-managed service ") + id)) { await vm.Client.Post("api/v1/services/" + id, new { action = "stop" }); await ShowPage("agents"); } }), Icon(Symbol.Refresh, Locale.Text("Restart managed service"), async () => { if (await Confirm(Locale.Text("Restart service"), id)) { await vm.Client.Post("api/v1/services/" + id, new { action = "restart" }); await ShowPage("agents"); } }), Icon(Symbol.Document, Locale.Text("View logs"), async () => { var log = await vm.Client.Get("api/v1/logs/" + id); await Form(id + Locale.Text(" log"), Stack(Text(log["text"]!.ToString())), Locale.Text("Done")); }))));
+            try
+            {
+                var services = (await vm.Client.AgentServices(load.Token)).AsArray();
+                if (load.IsCancellationRequested || agentStatusLoad != load) return;
+                RenderAgentRows(rows, services, true);
+                lastServices = services;
+                status.Text = Locale.Text("Local service status");
+            }
+            catch (OperationCanceledException) when (load.IsCancellationRequested) { }
+            catch (Exception error)
+            {
+                if (load.IsCancellationRequested || agentStatusLoad != load) return;
+                status.Text = Locale.Text(lastServices == null ? "Could not load service status." : "Refresh failed. Showing the last known status.")
+                    + " " + (error is OperationCanceledException ? Locale.Text("Status check timed out.") : error.Message);
+                retry.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                if (agentStatusLoad == load)
+                {
+                    agentStatusLoad = null;
+                    spinner.IsActive = false; spinner.Visibility = Visibility.Collapsed;
+                }
+                load.Dispose();
+            }
         }
-        Scrolled(body);
+    }
+
+    private async Task ChangeAgent(string id, string action)
+    {
+        await vm.Client.Post("api/v1/services/" + id, new { action });
+        if (page == "agents" && desiredPage == page) await ShowPage(page);
+    }
+
+    private void RenderAgentRows(StackPanel rows, JsonArray services, bool current)
+    {
+        rows.Children.Clear();
+        foreach (var value in services.OfType<JsonObject>())
+        {
+            var id = value["id"]!.ToString();
+            var connection = value["timed_out"]?.GetValue<bool>() == true ? "Status check timed out." :
+                value["ready"]!.GetValue<bool>() ? "Reachable" : "Disconnected";
+            var owner = value["owned"]!.GetValue<bool>() ? "Managed by this app" : "Unmanaged";
+            var actions = Row(Command(Locale.Text("Start"), Symbol.Play, () => ChangeAgent(id, "start")),
+                Icon(Symbol.Stop, Locale.Text("Stop managed service"), async () => {
+                    if (await Confirm(Locale.Text("Stop service"), Locale.Text("Stop the app-managed service ") + id)) await ChangeAgent(id, "stop"); }),
+                Icon(Symbol.Refresh, Locale.Text("Restart managed service"), async () => {
+                    if (await Confirm(Locale.Text("Restart service"), id)) await ChangeAgent(id, "restart"); }),
+                Icon(Symbol.Document, Locale.Text("View logs"), async () => {
+                    var log = await vm.Client.Get("api/v1/logs/" + id);
+                    await Form(id + Locale.Text(" log"), Stack(Text(log["text"]!.ToString())), Locale.Text("Done")); }));
+            actions.IsHitTestVisible = current;
+            foreach (var button in actions.Children.OfType<Button>()) button.IsEnabled = current;
+            rows.Children.Add(ItemRow(Stack(Text(id, 19), Text($"{DisplayVersion(value["version"])} · {Locale.Text(connection)} · {Locale.Text(owner)}"),
+                Text(value["path"]!.ToString())), actions));
+        }
     }
 
     private void VoicePage()

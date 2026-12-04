@@ -14,6 +14,7 @@ from .control_runtime import PROMPT, NativeRuntimes
 from .control_store import AGENTS, ControlStore
 from .control_tools import ToolBroker
 from .control_voice_processing import VoiceProcessing
+from .local_studio import LocalStudio
 from .library import timestamp
 from .zonos import ZonosRuntime
 
@@ -41,6 +42,7 @@ class Control:
             self.store, gpu_lock, lambda profile: self.ensure_model(profile)
         )
         self.voice_processing = VoiceProcessing(self)
+        self.studio = LocalStudio(self)
         self.broker = ToolBroker(self)
         self.workers = {}
         self.voice_workers = set()
@@ -563,6 +565,9 @@ class Control:
         return self.store.get("run", identity)
 
     async def close(self):
+        if session := getattr(self, "caption_session", None):
+            await session.stop()
+        await self.studio.close()
         await self.voice_processing.close()
         debug = list(self.debug_workers.values())
         for task in debug:

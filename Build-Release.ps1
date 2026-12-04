@@ -1,4 +1,4 @@
-param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.2.0', [string]$OutputDirectory = (Join-Path $PSScriptRoot 'releases'))
+param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.3.0', [string]$OutputDirectory = (Join-Path $PSScriptRoot 'releases'))
 $ErrorActionPreference = 'Stop'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
@@ -21,7 +21,7 @@ try {
     Set-Content -LiteralPath $metadata -Encoding ascii -Value ('[assembly: System.Reflection.AssemblyVersion("{0}.0")][assembly: System.Reflection.AssemblyFileVersion("{0}.0")]' -f $Version)
     & $compiler /nologo /target:winexe /platform:x64 /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/win32icon:$icon" "/out:$launcher" (Join-Path $PSScriptRoot 'launcher\Program.cs') $metadata
     if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher could not be built.' }
-    foreach ($name in @('JuiAI-Terminal.cmd','Initialize-Terminal.ps1','Start-Jui.ps1','Start-JuiAI.ps1','Launcher-Language.ps1','README.md','README.zh-CN.md')) {
+    foreach ($name in @('JuiAI-Terminal.cmd','Initialize-Terminal.ps1','Install-LocalStudio.ps1','Start-Jui.ps1','Start-JuiAI.ps1','Launcher-Language.ps1','README.md','README.zh-CN.md')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $bundle
     }
     $midi = Join-Path $bundle '02_Models\Dettato'
@@ -32,6 +32,12 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'Assets\JuiAI-Terminal.png') -Destination $art
     # Package only executable router inputs. User state and developer environments live alongside them.
     $source = Join-Path $PSScriptRoot '05_Agent-Router'
+    & (Join-Path $PSScriptRoot 'tools\Bundle-Python.ps1') -Source $source -Router $router -Scratch $scratch
+    $captionDir = Join-Path $bundle '04_ASR\System-Captions'
+    [void][IO.Directory]::CreateDirectory($captionDir)
+    foreach ($file in @('caption_worker.py','caption_engine.py','caption_times.py','speech_filter.py','requirements-capture.txt')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "04_ASR\System-Captions\$file") -Destination $captionDir
+    }
     foreach ($name in @('settings.json','pyproject.toml','uv.lock','configure.py','serve.py','control_mcp.py','mcp_server.py','update_tools.py')) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $router
     }

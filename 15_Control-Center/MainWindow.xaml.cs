@@ -56,7 +56,8 @@ public sealed partial class MainWindow : Window
         header.Children.Add(pageTitle);
         var refresh = Icon(Symbol.Refresh, Locale.Text("Refresh"), ReloadPage);
         var newConversationButton = Icon(Symbol.Add, Locale.Text("New conversation"), async () => { await NewConversation(); await ShowPage("chat"); input?.Focus(FocusState.Programmatic); });
-        var headerCommands = Row(newConversationButton, refresh);
+        captionIndicator.Click += (_, _) => Run(() => ShowPage("system-captions"));
+        var headerCommands = Row(captionIndicator, newConversationButton, refresh);
         Grid.SetColumn(headerCommands, 1); header.Children.Add(headerCommands);
         layout.Children.Add(header); Grid.SetRow(notice, 1); layout.Children.Add(notice);
         Grid.SetRow(tabs, 2); layout.Children.Add(tabs);
@@ -66,6 +67,7 @@ public sealed partial class MainWindow : Window
         refreshShellLanguage = () =>
         {
             Root.Language = Locale.Language;
+            captionIndicator.Content = Locale.Text("Captions active");
             SetButtonLabel(refresh, Locale.Text("Refresh"));
             SetButtonLabel(newConversationButton, Locale.Text("New conversation"));
             BuildAreas();
@@ -77,7 +79,7 @@ public sealed partial class MainWindow : Window
         navigation.PaneOpened += (_, _) => UpdatePaneButtonLabel();
         navigation.PaneClosed += (_, _) => UpdatePaneButtonLabel();
         Root.Loaded += (_, _) => { UpdatePaneButtonLabel(); Run(Initialize, false); };
-        Closed += (_, _) => { lifetime.Cancel(); speech.Cancel(); debugCancellation?.Cancel(); audio.Dispose(); tray.Dispose(); vm.Client.Dispose(); };
+        Closed += (_, _) => { lifetime.Cancel(); captionOverlay?.Close(); speech.Cancel(); debugCancellation?.Cancel(); audio.Dispose(); tray.Dispose(); vm.Client.Dispose(); };
     }
 
     private async Task Initialize()
@@ -90,8 +92,11 @@ public sealed partial class MainWindow : Window
         }
         ready = true;
         var args = Environment.GetCommandLineArgs();
-        var initial = pendingLaunchPage ?? (args.Contains("--midi") ? "midi-process" : args.Contains("--debug") ? "debug" : "chat");
+        if (args.Contains("--lumine")) studioTool = "lumine2";
+        bool floating = pendingLaunchPage == null ? args.Contains("--floating-captions") : pendingFloatingCaptions;
+        var initial = pendingLaunchPage ?? (floating || args.Contains("--captions") ? "system-captions" : args.Contains("--studio") ? "local-studio" : args.Contains("--midi") ? "midi-process" : args.Contains("--debug") ? "debug" : "chat");
         await ShowPage(initial);
+        if (floating) OpenCaptionOverlay();
         if (page == "chat") input?.Focus(FocusState.Programmatic);
         eventPump = vm.Client.Events(value =>
         {
@@ -101,6 +106,7 @@ public sealed partial class MainWindow : Window
         if (args.Contains("--ui-smoke"))
         {
             if (initial == "midi-process") await MidiUiSmoke();
+            else if (initial == "local-studio") await StudioUiSmoke();
             else await UiSmoke();
         }
     }
@@ -113,6 +119,7 @@ public sealed partial class MainWindow : Window
     private async Task ShowPage(string id)
     {
         desiredPage = id;
+        agentStatusLoad?.Cancel();
         await navigationLock.WaitAsync();
         try
         {
@@ -131,6 +138,8 @@ public sealed partial class MainWindow : Window
                 debugCompareSmoke = null;
             }
             renderMidi = null;
+            renderCaptions = null;
+            renderStudio = null;
             updateApprovalLayout = null;
             page = id; pageHost.Children.Clear();
             SelectRoute(id);
@@ -139,14 +148,16 @@ public sealed partial class MainWindow : Window
             {
                 case "chat": await ChatPage(); break;
                 case "history": await HistoryPage(); break;
-                case "agents": await AgentsPage(); break;
+                case "agents": AgentsPage(); break;
                 case "models": ModelsPage(); break;
                 case "debug": DebugPage(); break;
+                case "local-studio": await StudioPage(); break;
                 case "workspace": await WorkspacePage(); break;
                 case "memory": MemoryPage(); break;
                 case "voice": VoicePage(); break;
                 case "voice-processing": await VoiceProcessingPage(); break;
                 case "midi-process": MidiPage(); break;
+                case "system-captions": CaptionsPage(); break;
                 case "tools": await ToolsPage(); break;
                 case "updates": await UpdatesPage(); break;
                 case "settings": SettingsPage(); break;
@@ -186,6 +197,7 @@ public sealed partial class MainWindow : Window
         UpdatePaneButtonLabel();
         notice.IsOpen = false;
         refreshShellLanguage();
+        renderCaptionOverlay?.Invoke();
         await vm.Refresh();
         await vm.RefreshConversations();
         UpdateMainBrainStatus();

@@ -104,6 +104,10 @@ public sealed class JuiClient : IDisposable
     }
 
     public Task<JsonNode> Get(string path, int seconds = 120) => Send(HttpMethod.Get, path, null, seconds);
+    internal Task<JsonNode> AgentServices(CancellationToken token) =>
+        Send(HttpMethod.Get, "api/v1/services", null, 8, token);
+    internal Task<JsonNode> CaptionEvents(string id, long after, CancellationToken token)
+        => Send(HttpMethod.Get, $"api/v1/system-captions/{id}?after={after}", null, 15, token);
     public Task<JsonNode> Post(string path, object? body = null, int seconds = 180) => Send(HttpMethod.Post, path, body ?? new { }, seconds);
     public Task<JsonNode> Put(string path, object body) => Send(HttpMethod.Put, path, body);
     public Task<JsonNode> Patch(string path, object body) => Send(HttpMethod.Patch, path, body);

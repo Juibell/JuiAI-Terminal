@@ -17,6 +17,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<string, NavigationViewItem> areaItems = [];
     private string? tabArea;
     private string? pendingLaunchPage;
+    private bool pendingFloatingCaptions;
 
     private void BuildAreas()
     {
@@ -74,9 +75,13 @@ public sealed partial class MainWindow
     internal void HandleLaunch(string arguments)
     {
         var flags = arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        string? target = flags.Contains("--midi") ? "midi-process" : flags.Contains("--debug") ? "debug" : null;
+        bool selectLumine = flags.Contains("--lumine") && !studioSubmitting && !StudioPending(studioJob);
+        if (selectLumine) { studioTool="lumine2"; studioMode="game-play"; studioInput=""; studioJob=null; }
+        bool floating = flags.Contains("--floating-captions");
+        string? target = floating || flags.Contains("--captions") ? "system-captions" : flags.Contains("--studio") ? "local-studio" : flags.Contains("--midi") ? "midi-process" : flags.Contains("--debug") ? "debug" : null;
         if (target == null) return;
-        if (!ready) pendingLaunchPage = target;
-        else if (target != page || target != desiredPage) Run(() => ShowPage(target));
+        if (!ready) { pendingLaunchPage = target; pendingFloatingCaptions = floating; }
+        else if (floating) Run(async () => { if (target != page || target != desiredPage) await ShowPage(target); OpenCaptionOverlay(); });
+        else if (selectLumine || target != page || target != desiredPage) Run(() => ShowPage(target));
     }
 }
