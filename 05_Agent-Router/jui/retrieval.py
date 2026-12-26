@@ -6,8 +6,6 @@ import threading
 from collections import OrderedDict
 from functools import lru_cache
 
-import numpy as np
-
 from .config import ROOT, load_settings
 
 DIRECTORY = ROOT / "02_Models/IBM-Granite-Embedding-311M-R2"
@@ -36,6 +34,7 @@ class Granite:
         self.vectors = OrderedDict()
 
     def encode(self, texts):
+        import numpy as np
         batch = self.tokenizer.encode_batch(texts)
         inputs = {
             name: np.array([getattr(item, attr) for item in batch], dtype=np.int64)
@@ -54,6 +53,7 @@ class Granite:
         return vectors
 
     def scores(self, query, documents):
+        import numpy as np
         query_vector = self.encode([query[:4000]])[0]
         clipped = [text[:4000] for text in documents]
         keys = [hashlib.sha256(text.encode()).digest() for text in clipped]

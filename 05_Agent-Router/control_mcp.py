@@ -44,6 +44,18 @@ async def jui_git_status():
 
 
 @mcp.tool()
+async def jui_workspace_capacity():
+    """Check disk capacity of the selected workspace using Jui's approval policy."""
+    return await call("workspace_capacity")
+
+
+@mcp.tool()
+async def jui_windows_image_check():
+    """Request a read-only Windows DISM health check. Requires user approval and Windows elevation. Never retry automatically."""
+    return await call("windows_image_check")
+
+
+@mcp.tool()
 async def jui_write_file(path: str, content: str):
     """Propose a UTF-8 file write. Waits for the user's one-time approval; never retry an uncertain write."""
     return await call("write_file", path=path, content=content)
@@ -75,7 +87,7 @@ async def jui_search_news(query: str):
 
 @mcp.tool()
 async def jui_open_project_folder():
-    """Request approval to open the project folder."""
+    """Open the fixed Jui project folder using the user's approval policy."""
     return await call("open_project_folder")
 
 

@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -16,7 +17,7 @@ public sealed class JuiClient : IDisposable
     public bool OwnsBackend { get; private set; }
     public JuiClient(HttpMessageHandler? handler = null)
     {
-        http = new HttpClient(new LanguageHandler(handler ?? new HttpClientHandler()));
+        http = new HttpClient(new LanguageHandler(handler ?? new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }));
         http.Timeout = Timeout.InfiniteTimeSpan;
         http.BaseAddress = new Uri("http://127.0.0.1:12394/");
     }
@@ -40,17 +41,28 @@ public sealed class JuiClient : IDisposable
         throw new InvalidOperationException(Locale.Text("Keep the app inside the extracted JuiAI Terminal project folder."));
     }
 
+    internal static bool MayHaveListener(int port)
+    {
+        try { return IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(ep => ep.Port == port); }
+        catch (NetworkInformationException) { return true; } // Still probe if the table is unavailable.
+    }
+
     public async Task Connect()
     {
         var settings = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(Root, "05_Agent-Router", "settings.json")))!;
-        http.BaseAddress = new Uri($"http://127.0.0.1:{settings["port"]}/");
+        var address = new Uri($"http://127.0.0.1:{settings["port"]}/");
+        if (http.BaseAddress != address) http.BaseAddress = address;
         JsonNode? health = null;
-        try { health = await Get("api/health", 3); } catch (HttpRequestException) { } catch (TaskCanceledException) { }
+        string? launchId = null;
+        if (MayHaveListener(http.BaseAddress.Port))
+        {
+            try { health = await Get("api/health", 3); } catch (HttpRequestException) { } catch (TaskCanceledException) { }
+        }
         if (health == null)
         {
-            await Script("Start-Jui.ps1", "-Native");
+            launchId = Guid.NewGuid().ToString();
+            await Script("Start-Jui.ps1", "-Native -LaunchId " + launchId);
             health = await Get("api/health", 10);
-            OwnsBackend = true;
         }
         if (health?["control_api"]?.GetValue<int>() != 1 || health["native"]?.GetValue<bool>() != true)
             throw new InvalidOperationException(Locale.Text("The legacy web workbench is running. Close it normally, then open JuiAI Terminal."));
@@ -66,7 +78,10 @@ public sealed class JuiClient : IDisposable
             {
                 var process = Process.GetProcessById(pid);
                 if (process.StartTime.ToUniversalTime().Ticks == record["StartTicks"]?.GetValue<long>())
+                {
                     connectedBackend = process;
+                    OwnsBackend = launchId != null && record["LaunchId"]?.ToString() == launchId;
+                }
                 else process.Dispose();
             }
         }
@@ -104,11 +119,23 @@ public sealed class JuiClient : IDisposable
     }
 
     public Task<JsonNode> Get(string path, int seconds = 120) => Send(HttpMethod.Get, path, null, seconds);
+    internal Task<JsonNode> ResourceStatus(CancellationToken token) =>
+        Send(HttpMethod.Get, "api/v1/resources", null, 9, token);
+    internal Task<JsonNode> ResourceCatalog(CancellationToken token) =>
+        Send(HttpMethod.Get, "api/v1/resources/catalog", null, 15, token);
     internal Task<JsonNode> AgentServices(CancellationToken token) =>
         Send(HttpMethod.Get, "api/v1/services", null, 8, token);
     internal Task<JsonNode> CaptionEvents(string id, long after, CancellationToken token)
         => Send(HttpMethod.Get, $"api/v1/system-captions/{id}?after={after}", null, 15, token);
+    internal Task<JsonNode> HaruStatus(CancellationToken token) =>
+        Send(HttpMethod.Get, "api/v1/haru/status", null, 8, token);
+    internal Task<JsonNode> AvatarStatus(CancellationToken token) =>
+        Send(HttpMethod.Get, "api/v1/avatar/status", null, 10, token);
+    internal Task<JsonNode> AnimateAvatar(object body, CancellationToken token) =>
+        Send(HttpMethod.Post, "api/v1/avatar/generate", body, 330, token);
     public Task<JsonNode> Post(string path, object? body = null, int seconds = 180) => Send(HttpMethod.Post, path, body ?? new { }, seconds);
+    public Task<JsonNode> SendTurnFrame(string id, int sequence, byte[] pcm, CancellationToken token) =>
+        Send(HttpMethod.Post, $"api/v1/local-studio/jobs/{id}/turn-frame", new { sequence, pcm }, 5, token);
     public Task<JsonNode> Put(string path, object body) => Send(HttpMethod.Put, path, body);
     public Task<JsonNode> Patch(string path, object body) => Send(HttpMethod.Patch, path, body);
     public Task<JsonNode> Delete(string path) => Send(HttpMethod.Delete, path);

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from .control_models import cloud_guard, search
 from .control_voice import synthesize, transcribe
+from .gpu_scheduler import slot
 
 router = APIRouter(prefix="/api/v1/debug")
 REQUEST_ID = r"^[a-zA-Z0-9_-]{1,100}$"
@@ -244,7 +245,7 @@ async def voices(identity: str, request: Request):
         worker = asyncio.current_task()
         c.voice_workers.add(worker)
         try:
-            async with c.gpu_lock:
+            async with slot(c.gpu_lock, "zonos"):
                 values = await c.zonos.voices()
             return {"voices": values, "speed_supported": False}
         finally:

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import httpx
 
 from . import whisper_cpu
+from .gpu_scheduler import slot
 
 
 async def synthesize(c, voice_runtime, profile, text, voice=None, speed=None):
@@ -12,7 +13,8 @@ async def synthesize(c, voice_runtime, profile, text, voice=None, speed=None):
         if voice is not None or speed is not None:
             raise ValueError("The existing Fish adapter uses its saved voice settings")
         return await voice_runtime.synthesize(text)
-    async with c.gpu_lock if profile["provider"].get("local") else nullcontext():
+    key = "zonos" if c.zonos.matches(profile) else "tts"
+    async with slot(c.gpu_lock, key, realtime=True) if profile["provider"].get("local") else nullcontext():
         if c.zonos.matches(profile):
             return await c.zonos.synthesize(profile, text, voice, speed)
         async with httpx.AsyncClient(
@@ -44,6 +46,13 @@ async def synthesize(c, voice_runtime, profile, text, voice=None, speed=None):
 
 async def transcribe(c, voice_runtime, profile, audio):
     if profile["provider"]["protocol"] == "native-asr":
+        if profile["provider"].get("id") == "cohere2":
+            from .studio_models import COHERE_ID, recognize
+            if profile["model_id"] != COHERE_ID:
+                raise ValueError("This connection requires Cohere Transcribe 2.0")
+            voice_runtime.validate_audio(audio)
+            async with voice_runtime.asr_lock:
+                return await recognize(c, audio)
         if whisper_cpu.matches(profile):
             if profile.get("model_id") != whisper_cpu.IDENTITY:
                 raise ValueError(
@@ -56,7 +65,7 @@ async def transcribe(c, voice_runtime, profile, audio):
                 )
         return await voice_runtime.recognize(audio)
     async with (
-        c.gpu_lock if profile["provider"].get("local") else nullcontext(),
+        slot(c.gpu_lock, "asr", realtime=True) if profile["provider"].get("local") else nullcontext(),
         httpx.AsyncClient(
             timeout=profile.get("timeout", 120), trust_env=False
         ) as client,

@@ -11,22 +11,38 @@ public sealed partial class MainWindow
     private static NumberBox Number(string header, double value, double min, double max) => new() { Header = header, Value = value, Minimum = min, Maximum = max, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
     private async Task<bool> Form(string title, StackPanel content, string? primary = null) => await new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = ElementTheme.Dark, Title = title, PrimaryButtonText = primary ?? Locale.Text("Save"), CloseButtonText = Locale.Text("Cancel"), DefaultButton = ContentDialogButton.Close, Content = new ScrollViewer { Content = content, MaxHeight = 570, MinWidth = 390, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled } }.ShowAsync() == ContentDialogResult.Primary;
 
+    private int modelsTab;
+    private static bool ManagedChat(string? id) => id is "bonsai" or "qwen38" or "muse15";
     private void ModelsPage()
     {
         var pivot = new Pivot();
         var providers = new StackPanel { Spacing = 12 };
         providers.Children.Add(Row(Command(Locale.Text("Add connection"), Symbol.Add, () => ProviderDialog()), Command(Locale.Text("Export configuration"), Symbol.Download, async () => await Export("JuiAI-configuration", (await vm.Client.Get("api/v1/configuration/export")).ToJsonString(new() { WriteIndented = true })))));
-        foreach (var item in vm.State["providers"]!.AsArray())
+        var connections = vm.State["providers"]!.AsArray().OfType<JsonObject>().OrderByDescending(IsOpenAI).ToList();
+        if (!connections.Any(IsOpenAI))
+            providers.Children.Add(ItemRow(Stack(Text("OpenAI", 16), Text(OpenAIEndpoint)), OpenAIKeyButton(null)));
+        foreach (var item in connections)
         {
             var value = item!; var identity = value["id"]!.ToString();
             var local = value["local"]?.GetValue<bool>() == true;
             var label = Stack(Text(value["name"]!.ToString(), 16), Text($"{value["protocol"]} · {(local ? Locale.Text("Local") : Locale.Text("External API"))} · {(value["enabled"]?.GetValue<bool>() == true ? Locale.Text("Enabled") : Locale.Text("Disabled"))}"), Text(value["base_url"]?.ToString() ?? ""));
-            var commands = Row(Icon(Symbol.Setting, Locale.Text("Edit connection"), () => ProviderDialog(value)), Icon(Symbol.Link, Locale.Text("List models / Test connection"), async () =>
+            var commands = Row(Icon(Symbol.Link, Locale.Text("List models / Test connection"), async () =>
             {
                 if (value["protocol"]!.ToString() is "brave" or "tavily" or "searxng") { ShowInfo(Locale.Text("Save a search connection on the search page before testing.")); return; }
                 var result = await vm.Client.Post($"api/v1/providers/{identity}/probe", new { generate = false });
                 await Form(Locale.Text("Connection result"), Stack(Text(result.ToJsonString(new() { WriteIndented = true }))), Locale.Text("Done"));
-            }), Icon(Symbol.Delete, Locale.Text("Delete connection"), async () => { if (await Confirm(Locale.Text("Delete connection"), value["name"]!.ToString())) { await vm.Client.Delete($"api/v1/providers/{identity}"); await ReloadPage(); } }));
+            }));
+            if (!ManagedChat(identity))
+            {
+                commands.Children.Insert(0, Icon(Symbol.Setting, Locale.Text("Edit connection"), () => ProviderDialog(value)));
+                commands.Children.Add(Icon(Symbol.Delete, Locale.Text("Delete connection"), async () =>
+                {
+                    if (!await Confirm(Locale.Text("Delete connection"), value["name"]!.ToString())) return;
+                    await vm.Client.Delete($"api/v1/providers/{identity}");
+                    await ReloadPage();
+                }));
+            }
+            if (IsOpenAI(value)) commands.Children.Insert(0, OpenAIKeyButton(value));
             providers.Children.Add(ItemRow(label, commands));
         }
         pivot.Items.Add(new PivotItem { Header = Locale.Text("Provider connections"), Content = new ScrollViewer { Content = providers } });
@@ -34,7 +50,19 @@ public sealed partial class MainWindow
         foreach (var item in vm.State["models"]!.AsArray())
         {
             var value = item!; var identity = value["id"]!.ToString();
-            models.Children.Add(ItemRow(Stack(Text(value["name"]!.ToString(), 16), Text(value["model_id"]!.ToString()), Text(string.Join(" · ", value["capabilities"]!.AsArray().Select(x => Locale.Status(x?.ToString()))))), Row(Icon(Symbol.Setting, Locale.Text("Edit / Duplicate profile"), () => ModelDialog(value)), Icon(Symbol.Play, Locale.Text("Test model"), () => OpenModelDebug(identity)), Icon(Symbol.Delete, Locale.Text("Delete model profile"), async () => { if (await Confirm(Locale.Text("Delete model profile"), value["name"]!.ToString())) { await vm.Client.Delete($"api/v1/models/{identity}"); await ReloadPage(); } }))));
+            var actions = Row(
+                Icon(ManagedChat(identity) ? Symbol.Copy : Symbol.Setting, Locale.Text("Edit / Duplicate profile"), () => ModelDialog(value)),
+                Icon(Symbol.Play, Locale.Text("Test model"), () => OpenModelDebug(identity)));
+            if (!ManagedChat(identity))
+                actions.Children.Add(Icon(Symbol.Delete, Locale.Text("Delete model profile"), async () =>
+                {
+                    if (!await Confirm(Locale.Text("Delete model profile"), value["name"]!.ToString())) return;
+                    await vm.Client.Delete($"api/v1/models/{identity}");
+                    await ReloadPage();
+                }));
+            models.Children.Add(ItemRow(Stack(Text(value["name"]!.ToString(), 16),
+                Text(value["model_id"]!.ToString()),
+                Text(string.Join(" · ", value["capabilities"]!.AsArray().Select(x => Locale.Status(x?.ToString()))))), actions));
         }
         pivot.Items.Add(new PivotItem { Header = Locale.Text("Model profile"), Content = new ScrollViewer { Content = models } });
         var roles = new StackPanel { Spacing = 16, MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
@@ -52,12 +80,25 @@ public sealed partial class MainWindow
         }
         roles.Children.Add(Command(Locale.Text("Save model assignments"), Symbol.Save, async () => { await vm.Client.Put("api/v1/roles", new { bindings = bindings.ToDictionary(x => x.Key, x => string.IsNullOrEmpty(Selected(x.Value)) ? null : Selected(x.Value)), agents = agentBindings.ToDictionary(x => x.Key, x => string.IsNullOrEmpty(Selected(x.Value)) ? null : Selected(x.Value)) }); await vm.Refresh(); UpdateMainBrainStatus(); ShowInfo(Locale.Text("Assignments saved for new tasks.")); }));
         pivot.Items.Add(new PivotItem { Header = Locale.Text("Model assignments"), Content = new ScrollViewer { Content = roles } });
+        pivot.SelectedIndex = modelsTab;
+        pivot.SelectionChanged += (_, e) => { if (ReferenceEquals(e.OriginalSource, pivot) && pivot.SelectedIndex >= 0) modelsTab = pivot.SelectedIndex; };
         pageHost.Children.Add(pivot);
     }
     private Grid ItemRow(FrameworkElement content, FrameworkElement commands)
     {
         var grid = new Grid { Padding = new Thickness(0, 12, 0, 12), ColumnSpacing = 16, BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"] };
-        grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); grid.Children.Add(content); Grid.SetColumn(commands, 1); grid.Children.Add(commands); return grid;
+        grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.Children.Add(content); Grid.SetColumn(commands, 1); grid.Children.Add(commands);
+        commands.VerticalAlignment = VerticalAlignment.Center;
+        grid.SizeChanged += (_, _) =>
+        {
+            bool stack = grid.ActualWidth < 570;
+            Grid.SetColumn(commands, stack ? 0 : 1);
+            Grid.SetRow(commands, stack ? 1 : 0);
+            grid.RowSpacing = stack ? 8 : 0;
+        };
+        return grid;
     }
     private async Task ReloadPage()
     {
@@ -82,7 +123,7 @@ public sealed partial class MainWindow
     private async Task ModelDialog(JsonNode? old = null)
     {
         if (old?["id"]?.ToString() is "fish" or "firered") { ShowInfo(Locale.Text("To add another speech model, create a compatible audio connection. The existing local speech settings are preserved.")); return; }
-        var builtin = old?["id"]?.ToString() is "bonsai" or "fish" or "firered";
+        var builtin = ManagedChat(old?["id"]?.ToString());
         var providers = vm.State["providers"]!.AsArray().Where(p => p!["protocol"]!.ToString() is "openai" or "anthropic" or "gemini").Select(p => new Choice(p!["id"]!.ToString(), p["name"]!.ToString()));
         var provider = Combo(Locale.Text("Provider connections"), providers, old?["provider_id"]?.ToString());
         if (provider.Items.Count == 0)

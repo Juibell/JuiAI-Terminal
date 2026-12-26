@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .command_worker import own_windows_job
 from .config import ROOT, child_environment, load_settings
 from .control_api import control
+from .gpu_scheduler import forget_worker, slot, track_worker
 from .language import localize_error
 
 router = APIRouter(prefix="/api/v1/voice-processing")
@@ -113,7 +114,8 @@ def local_path(value, *, directory=False):
     )
 
 
-async def run_worker(script, args, on_line=None, *, python=None, cwd=None, payload=None):
+async def run_worker(script, args, on_line=None, *, python=None, cwd=None, payload=None, read_frame=None,
+                     deferred_payload=None):
     env = child_environment()
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     launch = asyncio.create_task(
@@ -128,6 +130,7 @@ async def run_worker(script, args, on_line=None, *, python=None, cwd=None, paylo
             str(script),
             *map(str, args),
             cwd=cwd or DIRECTORY,
+            limit=2_000_000,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
@@ -136,6 +139,7 @@ async def run_worker(script, args, on_line=None, *, python=None, cwd=None, paylo
         )
     )
     process = job = None
+    worker_pid = None
     try:
         process = await asyncio.shield(launch)
         pid = await asyncio.wait_for(process.stdout.readline(), 20)
@@ -143,15 +147,37 @@ async def run_worker(script, args, on_line=None, *, python=None, cwd=None, paylo
             raise ValueError("Could not start the audio worker")
         if os.name == "nt":
             job = own_windows_job(int(pid))
+            worker_pid = int(pid)
+            track_worker(worker_pid)
         process.stdin.write(b"1")
+        if deferred_payload is not None:
+            await process.stdin.drain()
+            async with asyncio.timeout(30):
+                while line := await process.stdout.readline():
+                    if line.strip() == b"STUDIO_CPU_READY":
+                        break
+                else:
+                    raise ValueError("Local runtime could not prepare")
+            payload = await deferred_payload(worker_pid)
         if payload is not None:
             process.stdin.write(json.dumps(payload, ensure_ascii=True).encode("ascii"))
+        if read_frame is not None:
+            process.stdin.write(b"\n")
         await process.stdin.drain()
-        process.stdin.close()
+        if read_frame is None:
+            process.stdin.close()
 
         last = ""
         while raw := await process.stdout.readline():
             line = raw.decode("utf-8", errors="replace").strip()
+            if read_frame is not None and line == "ATD_NEXT":
+                frame = await read_frame()
+                if frame:
+                    process.stdin.write(frame)
+                    await process.stdin.drain()
+                else:
+                    process.stdin.close()
+                continue
             if line:
                 last = line
                 if on_line:
@@ -162,6 +188,7 @@ async def run_worker(script, args, on_line=None, *, python=None, cwd=None, paylo
             )
         return last
     finally:
+        forget_worker(worker_pid)
         if process is None and not launch.cancelled():
             process = (await asyncio.gather(launch, return_exceptions=True))[0]
         if process is not None and not isinstance(process, BaseException):
@@ -322,7 +349,7 @@ class VoiceProcessing:
             if body.save_background:
                 args.extend(("--background", staging / "background.wav"))
             use_gpu = body.device != "cpu"
-            async with self.center.gpu_lock if use_gpu else nullcontext():
+            async with slot(self.center.gpu_lock, "voice-processing") if use_gpu else nullcontext():
                 if use_gpu:
                     await self.center.zonos.close()
                     await voice.wait_for_model_sleep()

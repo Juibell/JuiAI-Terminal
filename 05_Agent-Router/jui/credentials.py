@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 
-def private_directory(directory):
+def private_directory(directory, *, reuse_matching_acl=False):
     path = Path(directory)
     path.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
@@ -31,6 +31,17 @@ def private_directory(directory):
                 ntsecuritycon.FILE_ALL_ACCESS,
                 sid,
             )
+        if reuse_matching_acl:
+            # Reapplying an inheritable DACL walks tens of thousands of agent cache files.
+            # Read the descriptor each time; a changed grant or inheritance flag must not pass.
+            descriptor = win32security.GetNamedSecurityInfo(
+                str(path), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION
+            )
+            current = descriptor.GetSecurityDescriptorDacl()
+            if (descriptor.GetSecurityDescriptorControl()[0] & win32security.SE_DACL_PROTECTED
+                    and current is not None and current.GetAceCount() == acl.GetAceCount()
+                    and all(current.GetAce(i) == acl.GetAce(i) for i in range(acl.GetAceCount()))):
+                return path
         win32security.SetNamedSecurityInfo(
             str(path),
             win32security.SE_FILE_OBJECT,

@@ -13,6 +13,7 @@ from .command_worker import own_windows_job
 from .config import ROOT, child_environment
 from .control_api import control
 from .control_voice_processing import BOOTSTRAP
+from .gpu_scheduler import GpuScheduler, slot, track_worker
 
 router = APIRouter(prefix="/api/v1/system-captions")
 WORKER = ROOT / "04_ASR/System-Captions/caption_worker.py"
@@ -65,9 +66,7 @@ class Session:
 
     async def run(self):
         try:
-            if self.center.gpu_lock.locked():
-                raise ValueError("GPU is busy. Finish the current task first.")
-            async with self.center.gpu_lock:
+            async with slot(self.center.gpu_lock, "captions", realtime=True):
                 await self.run_worker()
             raise ValueError("The caption worker ended unexpectedly.")
         except asyncio.CancelledError:
@@ -93,6 +92,7 @@ class Session:
             if not pid.strip().isdigit():
                 raise ValueError("Could not start the local caption worker.")
             job = own_windows_job(int(pid))
+            track_worker(int(pid))
             self.process = process
             process.stdin.write(b"1")
             self.configure(self.options)
@@ -144,7 +144,9 @@ async def start(body: Start, request: Request):
     session = getattr(c, "caption_session", None)
     if session and not session.task.done():
         raise HTTPException(409, "System captions are already active.")
-    if c.maintenance or c.gpu_lock.locked():
+    if c.maintenance or c.shutdown_handle or (
+        not isinstance(c.gpu_lock, GpuScheduler) and c.gpu_lock.locked()
+    ):
         raise HTTPException(409, "GPU or maintenance is busy. Try again after the current task.")
     if not (PYTHON.is_file() and WORKER.is_file() and (ROOT / "02_Models/SeamlessM4T-v2-Large/config.json").is_file()):
         raise HTTPException(409, "The local caption model or runtime is missing.")

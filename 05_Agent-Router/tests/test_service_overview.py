@@ -62,7 +62,10 @@ def test_overlapping_reads_share_probes_and_next_refresh_is_fresh(monkeypatch):
         c = SimpleNamespace(
             adapters=SimpleNamespace(health=health),
             runtime=SimpleNamespace(instances={}),
-            store=SimpleNamespace(list=lambda _: [], get=lambda *_: {}),
+            store=SimpleNamespace(
+                list=lambda _: [], roles_for=lambda _: {"agents": {"opencode": "project-code"}},
+                library=SimpleNamespace(preferences=lambda: {"workspace_id": "project"}),
+            ),
         )
         monkeypatch.setattr(control_api, "control", lambda _: c)
         monkeypatch.setattr(
@@ -80,7 +83,9 @@ def test_overlapping_reads_share_probes_and_next_refresh_is_fresh(monkeypatch):
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
         release.set()
-        assert {row["id"] for row in await second} == set(control_api.AGENTS)
+        results = await second
+        assert {row["id"] for row in results} == set(control_api.AGENTS)
+        assert next(row["model_ref"] for row in results if row["id"] == "opencode") == "project-code"
         assert calls == 1
         await control_api.services(None)
         assert calls == 2

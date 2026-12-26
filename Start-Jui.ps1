@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Start', 'Stop', 'Status')][string]$Action = 'Start', [switch]$Native)
+﻿param([ValidateSet('Start', 'Stop', 'Status')][string]$Action = 'Start', [switch]$Native, [guid]$LaunchId = [guid]::Empty)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Launcher-Language.ps1')
 $app = Join-Path $PSScriptRoot '05_Agent-Router'
@@ -44,7 +44,17 @@ if ($Action -in @('Stop','Status')) {
     if (Test-Path -LiteralPath $recordPath) { Remove-Item -LiteralPath $recordPath }
     return
 }
-if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+function Test-Listener {
+    try {
+        foreach ($endpoint in [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) {
+            if ($endpoint.Port -eq $port) { return $true }
+        }
+        return $false
+    } catch [Net.NetworkInformation.NetworkInformationException] {
+        return [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)
+    }
+}
+if (Test-Listener) {
     $item = Get-RecordedProcess
     if (-not $item) { throw (Get-JuiText "Port $port is in use. Set a free port in 05_Agent-Router/settings.json." "端口 $port 已被占用。请在 05_Agent-Router/settings.json 中指定其他可用端口。") }
     $health = Invoke-RestMethod ($url + 'api/health') -TimeoutSec 5
@@ -70,10 +80,12 @@ try {
     $env:JUI_NATIVE = '1'
     $process = Start-Process -FilePath $basePython.Trim() -ArgumentList $arguments -WorkingDirectory $app -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logs 'workbench.stdout.log') -RedirectStandardError (Join-Path $logs 'workbench.stderr.log') -PassThru
 } finally { $env:JUI_NATIVE = $previousNative }
-@{Pid=$process.Id; Executable=$basePython.Trim(); StartTicks=$process.StartTime.ToUniversalTime().Ticks} | ConvertTo-Json | Set-Content -LiteralPath $recordPath -Encoding utf8
+@{Pid=$process.Id; Executable=$basePython.Trim(); StartTicks=$process.StartTime.ToUniversalTime().Ticks; LaunchId=$LaunchId.ToString()} | ConvertTo-Json | Set-Content -LiteralPath $recordPath -Encoding utf8
 $deadline = (Get-Date).AddSeconds(90)
 while ((Get-Date) -lt $deadline) {
     if ($process.HasExited) { throw (Get-JuiText 'The backend exited. See 12_Logs\Workbench\workbench.stderr.log.' '后端已退出。请查看 12_Logs\Workbench\workbench.stderr.log。') }
+    if (-not (Test-Listener)) { Start-Sleep -Milliseconds 100; continue }
+    if ($Native -and $LaunchId -ne [guid]::Empty) { return }
     try {
         $health = Invoke-RestMethod ($url + 'api/health') -TimeoutSec 2
         if ($health.native -and $health.control_api -eq 1) { Write-Output (Get-JuiText "JuiAI Terminal is ready at $url" "JuiAI Terminal 已就绪，地址为 $url"); return }

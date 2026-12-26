@@ -10,6 +10,7 @@ import httpx
 
 from .config import ROOT, child_environment
 from .control_local_models import wait_for_model_sleep
+from .gpu_scheduler import track_worker
 
 DIRECTORY = ROOT / "03_TTS/ZONOS3-Mini"
 MODELS = DIRECTORY / "models/gguf"
@@ -109,6 +110,8 @@ class ZonosRuntime:
     async def ensure(self):
         async with self.lock:
             if await self.ready():
+                if self.owned:
+                    track_worker(self.process.pid)
                 return
             if not self.owned:
                 await wait_for_model_sleep()
@@ -167,6 +170,7 @@ class ZonosRuntime:
                         env=env,
                         creationflags=subprocess.CREATE_NO_WINDOW,
                     )
+            track_worker(self.process.pid)
             for _ in range(120):
                 if not self.owned:
                     raise RuntimeError(

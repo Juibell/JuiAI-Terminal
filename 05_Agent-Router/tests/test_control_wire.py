@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from jui.control_models import ModelEngine
+from model_center.profiles import API_MODELS
 
 
 @contextmanager
@@ -17,6 +18,10 @@ def provider_server(protocol, status=200, stream=False, tools=False, complete=Tr
     calls = []
 
     class Handler(BaseHTTPRequestHandler):
+        # Windows can reset a loopback socket before the SDK reads an HTTP/1.0 response.
+        # Leave the connection open until the client consumes Content-Length.
+        protocol_version = "HTTP/1.1"
+
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append({"path": self.path, "body": body})
@@ -180,6 +185,18 @@ def test_real_sdk_provider_wire_protocol(protocol):
             "anthropic": "messages",
             "gemini": "generateContent",
         }[protocol] in calls[0]["path"]
+
+
+@pytest.mark.parametrize("model_id", API_MODELS)
+def test_center_profile_sends_exact_openai_model_id(model_id):
+    with provider_server("openai", stream=True) as (base, calls):
+        engine = ModelEngine(SimpleNamespace(key=lambda _: "unit-test-key"), asyncio.Lock())
+        selected = profile("openai", base + "/v1", True)
+        selected.update(model_id=model_id, temperature=1.0, capabilities=["text"])
+        deltas = []
+        result = asyncio.run(engine.text(selected, [{"role": "user", "content": "hello"}], deltas.append))
+        assert result == "".join(deltas) == "OK"
+        assert len(calls) == 1 and calls[0]["body"]["model"] == model_id
 
 
 def test_real_sdk_streaming_never_displays_reasoning():

@@ -32,17 +32,18 @@ def samples_from_wav(audio, max_seconds):
     return samples
 
 
-def recognize(audio):
+def recognize(audio, metrics=None):
     settings = load_settings()["voice"]
     samples = samples_from_wav(audio, settings["max_seconds"])
     if settings["asr"]["model_type"] != "fireredasr2_llm":
         raise RuntimeError("Unsupported ASR configuration: expected FireRedASR2-LLM")
     from .firered import recognize as firered_recognize
 
-    return firered_recognize(samples, settings["asr"])
+    return firered_recognize(samples, settings["asr"], metrics)
 
 
 if __name__ == "__main__":
+    metrics = {}
     with contextlib.redirect_stdout(sys.stderr):
-        result = recognize(sys.stdin.buffer.read(2_000_001))
-    print(json.dumps({"text": result}, ensure_ascii=False))
+        result = recognize(sys.stdin.buffer.read(2_000_001), metrics)
+    print(json.dumps({"text": result, **metrics}, ensure_ascii=False))

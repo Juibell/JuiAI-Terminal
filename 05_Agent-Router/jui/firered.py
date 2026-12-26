@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -142,6 +143,8 @@ def load_model(asr):
         )
     model.eval()
     del package, state
+    # Return the INT8 conversion scratch space before decoding on a 16 GiB GPU.
+    torch.cuda.empty_cache()
     return model, tokenizer, ASRFeatExtractor(str(root / "cmvn.ark"))
 
 
@@ -174,6 +177,9 @@ def transcribe(model, tokenizer, features, samples, asr):
     return tokenizer.batch_decode(generated, skip_special_tokens=True)[0].strip()
 
 
-def recognize(samples, asr):
+def recognize(samples, asr, metrics=None):
+    start = time.monotonic()
     model, tokenizer, features = load_model(asr)
+    if metrics is not None:
+        metrics["load_ms"] = round((time.monotonic() - start) * 1000)
     return transcribe(model, tokenizer, features, samples, asr)

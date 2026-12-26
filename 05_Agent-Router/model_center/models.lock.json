@@ -1,0 +1,510 @@
+{
+  "asr": {
+    "repo": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+    "rev": "ea30d66debe3740a08b573244286791d423d6b3e",
+    "gated": false,
+    "license": "other",
+    "files": {
+      "README.md": [
+        54239,
+        "0895dd071a831de8198d84ce219cd0640d8c8999"
+      ],
+      "config.json": [
+        1376,
+        "3ba627e56b655f0600b652b273c6d1e05fbc78e4"
+      ],
+      "generation_config.json": [
+        193,
+        "b7ca70126139d1bfe866146bb414f372903effdb"
+      ],
+      "model.safetensors": [
+        2552062944,
+        "9eebdd6590289cb3030f310858f3df93256600a800a3e8200c5993d5f967e174"
+      ],
+      "processor_config.json": [
+        2519,
+        "d430fe73aa4a2a97b2a0ea606f768b5e71765c3d"
+      ],
+      "tokenizer.json": [
+        752051,
+        "425c659bba34d7116233c6e102d2948c26e114f7"
+      ],
+      "tokenizer_config.json": [
+        881,
+        "33e468c971b257265e23a56ca113d2e86b363b30"
+      ]
+    }
+  },
+  "translate4": {
+    "repo": "mradermacher/translategemma-4b-it-GGUF",
+    "rev": "d37868f759d2f817a43d28dd80cf9f982ffa62fd",
+    "gated": false,
+    "license": "gemma",
+    "files": {
+      "README.md": [
+        4521,
+        "cca8420628377e4903b6fd9e5453f9a5df7a6434"
+      ],
+      "translategemma-4b-it.Q6_K.gguf": [
+        3190755840,
+        "9848d1c4c61020511d278e1a82d460f198d3214e19d74344ef09446cdc3cb544"
+      ],
+      "translategemma-4b-it.mmproj-Q8_0.gguf": [
+        591377600,
+        "482f68be8823dfdfb3561c22cdd1c0f617d0d5e6efe9c323cc6428a4331dba01"
+      ]
+    }
+  },
+  "translate12": {
+    "repo": "mradermacher/translategemma-12b-it-GGUF",
+    "rev": "41d7c8aa650b26791225ad9d0597e674e680da96",
+    "gated": false,
+    "license": "gemma",
+    "files": {
+      "README.md": [
+        4404,
+        "e156567c5a14d00e98d3af3962c41b9b05724351"
+      ],
+      "translategemma-12b-it.Q4_K_M.gguf": [
+        7300794112,
+        "b7aac4b4be7ab0c49b6556c29c4467e74313df7f1e95d9f9676bb2adf0afa528"
+      ],
+      "translategemma-12b-it.mmproj-Q8_0.gguf": [
+        594326720,
+        "d707192f7edc97e45d7a666dabfc8123f0eb1f8f960ad180e63078b8a015a769"
+      ]
+    }
+  },
+  "decision": {
+    "repo": "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4",
+    "rev": "0fd7092f83574b762c23aef162fe79b1c651b368",
+    "gated": false,
+    "license": "openmdw-1.1",
+    "files": {
+      "LICENSE": [
+        2619,
+        "ec297ac5456384786644013ec196da33b916be97"
+      ],
+      "NOTICE": [
+        794,
+        "2148732f8da84e619cbbf16cb8e8ceb8a56d9b2c"
+      ],
+      "README.md": [
+        29955,
+        "b964cd10d884c7b1bd5ea8af52c28874c3c36ed4"
+      ],
+      "chat_template.jinja": [
+        10498,
+        "a79f5c1cff8be56fa416c5fb55940cfcc8c5fbfe"
+      ],
+      "config.json": [
+        35249,
+        "cdca349a1b12bedc79c4288fdbc824f734621428"
+      ],
+      "decision.json": [
+        6455,
+        "08133f0f3d52673ae0fc6d6a1dbde36495e69974"
+      ],
+      "decision_template.jinja": [
+        474,
+        "3d492d23a639821d11cab3ee6f1f1ccddcf53744"
+      ],
+      "model.safetensors": [
+        7090089840,
+        "a2da22b9a29275b583ada99ddbf7022c9d8c142c37a917c53ad1d7fb4db2c443"
+      ],
+      "special_tokens_map.json": [
+        420,
+        "0d5c2c9dba131d5da20e58336dd09b022142ea50"
+      ],
+      "tokenizer.json": [
+        17077484,
+        "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7"
+      ],
+      "tokenizer_config.json": [
+        177328,
+        "74934ec0bfe54c04e708ac74ec9333828895d79e"
+      ]
+    }
+  },
+  "rank": {
+    "repo": "jinaai/jina-reranker-v3.5",
+    "rev": "e8a93f33f0b22108f8c2364f8484ce3422552fbc",
+    "gated": false,
+    "license": "cc-by-nc-4.0",
+    "files": {
+      "README.md": [
+        6678,
+        "f3a662012e41d0e4399c50a72c522dca0a08f666"
+      ],
+      "added_tokens.json": [
+        795,
+        "88caf7b38f31117f8a9531f32f48cd8535564c37"
+      ],
+      "config.json": [
+        1516,
+        "de22a7a575b649ae96abf98a6ce719936b744737"
+      ],
+      "generation_config.json": [
+        202,
+        "66931f13d4291da1e362ac2ac2365c157c327cef"
+      ],
+      "merges.txt": [
+        1671853,
+        "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+      ],
+      "model.safetensors": [
+        1193708152,
+        "50c684b703a1770389cd2992c6ca3c5f76ad0a270e975374c182cde3e5dfb6fe"
+      ],
+      "modeling.py": [
+        10389,
+        "4d1d4668e6da0b159548d6cb0a3edaff407fc730"
+      ],
+      "special_tokens_map.json": [
+        777,
+        "5db181d71f801f6648ddc9acc2e24d3560365419"
+      ],
+      "tokenizer.json": [
+        11423225,
+        "4e95945ab0cef486709f760b81efcc7a6e75747f9165d13ead29159737455803"
+      ],
+      "tokenizer_config.json": [
+        10723,
+        "3ef92c4049184e21017c3e8c7de88921bfbba453"
+      ],
+      "vocab.json": [
+        2776833,
+        "4783fe10ac3adce15ac8f358ef5462739852c569"
+      ]
+    }
+  },
+  "research": {
+    "repo": "allenai/DR-Tulu2-4B",
+    "rev": "bde87918a2252548660c1ed7cdb46bc87fc341d9",
+    "gated": false,
+    "license": "apache-2.0",
+    "files": {
+      "README.md": [
+        15557,
+        "a7641a673550ee0efefa9e16f357d30fd714bd75"
+      ],
+      "chat_template.jinja": [
+        7756,
+        "a585dec894e63da457d9440ec6aa7caa16d20860"
+      ],
+      "config.json": [
+        2896,
+        "fe354474709c8ba1f6fe399386830eb4758c2663"
+      ],
+      "generation_config.json": [
+        204,
+        "a81ab53f51ff08c3cf4355dce5dd63e5368908c0"
+      ],
+      "model-00001-of-00002.safetensors": [
+        4973338264,
+        "aec8c5bacb9e5ec27289a4a3c9cbf2ea7e20b1062c71520887066cb4d3a7f8e9"
+      ],
+      "model-00002-of-00002.safetensors": [
+        4105289216,
+        "ba6c29063750b76d5796b91bc9c9d509667ed7206d7c1ccbdbe263e92ad85c3e"
+      ],
+      "model.safetensors.index.json": [
+        66200,
+        "ee7a637b2645f8710895888c99cb8ce5562b86b6"
+      ],
+      "tokenizer.json": [
+        19989325,
+        "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+      ],
+      "tokenizer_config.json": [
+        1121,
+        "77053000a771610a7c97f7b1f06fdb03aa357128"
+      ]
+    }
+  },
+  "web4": {
+    "repo": "allenai/molmoweb2_4B",
+    "rev": "d2fd3bf1a985ace0d35bfbe87ee5d27f6b5bf96d",
+    "gated": false,
+    "license": "apache-2.0",
+    "files": {
+      "README.md": [
+        21647,
+        "3b45d9c2499704aa37274646b2cad2353932fa44"
+      ],
+      "chat_template.jinja": [
+        8498,
+        "dab5e80f4ed7f84bc289690708b7a551f77c4fea"
+      ],
+      "config.json": [
+        2926,
+        "8bebc7bd1a448051a4a8b8af5b7cf0e17f8c9984"
+      ],
+      "generation_config.json": [
+        163,
+        "2c0c89a09b3c3f9bd88742a178c3578b06ddbc9a"
+      ],
+      "model.safetensors": [
+        9078620504,
+        "93341cd899a3dcd47ccb3dcc1344bfcb78bc5f9bb7f1e710b9d3304c331d6a45"
+      ],
+      "preprocessor_config.json": [
+        390,
+        "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+      ],
+      "processor_config.json": [
+        1191,
+        "33818c7f9e991ad735fd240209f4fa73e6c28c50"
+      ],
+      "tokenizer.json": [
+        19989325,
+        "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+      ],
+      "tokenizer_config.json": [
+        1191,
+        "0159c28157c6e74a102cd89744114b797e7ce8c1"
+      ],
+      "video_preprocessor_config.json": [
+        385,
+        "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+      ]
+    }
+  },
+  "drama": {
+    "repo": "pentacoxian-dev/drama3-small-GGUF",
+    "rev": "4a3078e885344bb9b24d511cec389d2726854d15",
+    "gated": false,
+    "license": "other",
+    "files": {
+      "LICENSE": [
+        19685,
+        "3109ed8be76ee63f8b79e8752deef2bce2886675"
+      ],
+      "NOTICE": [
+        1601,
+        "f4b425f3c53687d2f14947827f530400830199b6"
+      ],
+      "README.md": [
+        12140,
+        "6814cbfbc7d1eeb1ad397fa374ef892be95d5227"
+      ],
+      "drama3-small-IQ3_XXS.gguf": [
+        10460748576,
+        "97d773973d756141a65432b08de76fd4bedbb44e8b98805755130e02d7fe2561"
+      ],
+      "drama3-small-audiocpp.patch": [
+        42948,
+        "af64437f1b012a08ad79ce5b3d62ede3cd53de27"
+      ],
+      "silence_codes.json": [
+        813,
+        "5b4906f795b8767cbab3131baa66cee375f84451"
+      ]
+    }
+  },
+  "flash": {
+    "repo": "kandinskylab/Kandinsky-ImageSR-2.0-Flash",
+    "rev": "18fa6a871d88c80bc02c92cfe36e8d8eaf98bff6",
+    "gated": false,
+    "license": "mit",
+    "files": {
+      "LICENSE": [
+        1100,
+        "625f4873a483987dba8d59c00654d3d929aa6c6c"
+      ],
+      "README.md": [
+        5461,
+        "c7aa43c82a6b41fb289b23039887ad8c5b0d468c"
+      ],
+      "model_index.json": [
+        477,
+        "2f1b409d86847c7ecfb43880267024e32adba164"
+      ],
+      "transformer/config.json": [
+        2346,
+        "38131f31e5430bff0251af173c5e1c2d1a08a541"
+      ],
+      "transformer/diffusion_pytorch_model.safetensors": [
+        4072936632,
+        "c58b7ff67398e69290cf7a99c0eb0b2955d84a8af682067e45e2045579739b06"
+      ],
+      "vae/config.json": [
+        824,
+        "3666d1d35f884cdcea30f125f4963a030793ec25"
+      ],
+      "vae/diffusion_pytorch_model.safetensors": [
+        167666902,
+        "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3"
+      ]
+    }
+  },
+  "web2": {
+    "repo": "allenai/molmoweb2_2B",
+    "rev": "8390350b4550bfb1f511455bfe6dfb38542a9e7c",
+    "gated": false,
+    "license": "apache-2.0",
+    "files": {
+      "README.md": [
+        21544,
+        "f0227dd5a234782feddf2a379d774c3cace93303"
+      ],
+      "chat_template.jinja": [
+        8498,
+        "dab5e80f4ed7f84bc289690708b7a551f77c4fea"
+      ],
+      "config.json": [
+        2721,
+        "0a36560da9db60d10904e2519e85dd14d5d4e361"
+      ],
+      "generation_config.json": [
+        163,
+        "2c0c89a09b3c3f9bd88742a178c3578b06ddbc9a"
+      ],
+      "model.safetensors": [
+        4426558832,
+        "f100dc14dcebb90d9a6745df1aae19fa4f9c0dc41b4d4dbb47dc77b7c9c9cb3f"
+      ],
+      "preprocessor_config.json": [
+        390,
+        "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+      ],
+      "processor_config.json": [
+        1191,
+        "33818c7f9e991ad735fd240209f4fa73e6c28c50"
+      ],
+      "tokenizer.json": [
+        19989325,
+        "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523"
+      ],
+      "tokenizer_config.json": [
+        1191,
+        "0159c28157c6e74a102cd89744114b797e7ce8c1"
+      ],
+      "video_preprocessor_config.json": [
+        385,
+        "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+      ]
+    }
+  },
+  "cascade": {
+    "repo": "Jpluethe/Nemotron-Labs-Cascade-3-30B-A3B-GGUF",
+    "rev": "9f05e941b64ea074ffef4bc4db71739ec5228a4d",
+    "gated": false,
+    "license": "other",
+    "files": {
+      "LICENSE": [
+        2619,
+        "ec297ac5456384786644013ec196da33b916be97"
+      ],
+      "NOTICE": [
+        592,
+        "ab215ba1b119fc4cdfb6a374e02e002089c7bc8f"
+      ],
+      "README.md": [
+        8395,
+        "ebdfe4a83429838ea9899489a1c9790a65ac4b41"
+      ],
+      "cascade-3-Q4_0-experts-Q8_0.gguf": [
+        18898091424,
+        "7c339b1f80e0087f77f35e75eaf4479d0970d4ee775e9390a2b93e7483548b48"
+      ]
+    }
+  },
+  "livoice": {
+    "repo": "tencent/LIVoice-Simul-4B",
+    "rev": "a132ea1882f9787da1471b8dc01e9df801d59fed",
+    "gated": true,
+    "license": "apache-2.0",
+    "files": {
+      "LICENSE": [
+        11892,
+        "caa24e9cbc6ef5a5726e564dd5ecede251aeb860"
+      ],
+      "README.md": [
+        12050,
+        "482913dc3a294771e6f853fb1e2d626f4a175e12"
+      ],
+      "added_tokens.json": [
+        1836,
+        "827777edb87170763df020f78ec8c021604fe13a"
+      ],
+      "chat_template.jinja": [
+        7756,
+        "a585dec894e63da457d9440ec6aa7caa16d20860"
+      ],
+      "config.json": [
+        4328,
+        "7705d831c8e0c628d7ec2fef4c79a601085c7875"
+      ],
+      "generation_config.json": [
+        147,
+        "f0886702b4c2a171b3e39e1fedd3992a591ab3e5"
+      ],
+      "merges.txt": [
+        3353273,
+        "f08945b961d2ec392da209998b51d931f1194f4c"
+      ],
+      "model-00001-of-00003.safetensors": [
+        4954615352,
+        "433902efe3058ade9a3ff23d4cde70432b158895920a98af10aca00bca9ae795"
+      ],
+      "model-00002-of-00003.safetensors": [
+        4419889176,
+        "5be32c804f7c8faf468cfb8e0a24cc08559f730487ed12a82b37d2ee2fc05302"
+      ],
+      "model-00003-of-00003.safetensors": [
+        3262575432,
+        "f08e33ea5ee12d53b8311b6df85c2ea56fa7c99f871be37a52f232ac7d9b5ed8"
+      ],
+      "model.safetensors.index.json": [
+        112077,
+        "812fac22044fb76ab0cea0596b963abc876a1b8a"
+      ],
+      "special_tokens_map.json": [
+        6512,
+        "dfc6ed00ae5134639a8fd72d6b6f09f25d54864c"
+      ],
+      "speech_decoder/campplus.onnx": [
+        28303423,
+        "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73"
+      ],
+      "speech_decoder/cosyvoice3.yaml": [
+        6934,
+        "2eda7e5007d99f6b17fbe7bd751cf54e3cde29ea"
+      ],
+      "speech_decoder/flow.pt": [
+        1329116148,
+        "a6fab32a7825e5b0bc855ddd948f8db9370b0a786fbc249caa4595e95b608e4b"
+      ],
+      "speech_decoder/hift.pt": [
+        83202622,
+        "b279d7641eb97ae55b3b540cfba4f953c26492a2df758328a89a4d007ab87a65"
+      ],
+      "speech_decoder/manifest.json": [
+        192,
+        "030ac999ebbbc1ef6b3c08829918591691466c37"
+      ],
+      "speech_decoder/speech_tokenizer_v3.onnx": [
+        969451503,
+        "23236a74175dbdda47afc66dbadd5bcb41303c467a57c261cb8539ad9db9208d"
+      ],
+      "tokenizer.json": [
+        19996469,
+        "c8564cac950be34efa92ef317d5484f760bf0688384ef35e785636125d10bf5e"
+      ],
+      "tokenizer_config.json": [
+        14840,
+        "18a3baa4bf7a90b6aa34e9e2a8a834368665c1a5"
+      ],
+      "vocab.json": [
+        5234494,
+        "b94df23d650b0c60a2264d9de779cb3b7fb8570c"
+      ],
+      "voxtral_processor_config.json": [
+        138,
+        "1963e8cefa1ee00d3a689af43d77d5d4fd8e07e6"
+      ]
+    }
+  }
+}

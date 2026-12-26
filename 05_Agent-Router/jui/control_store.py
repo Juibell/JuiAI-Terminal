@@ -11,11 +11,16 @@ from pathlib import Path
 
 from .config import STATE, load_secrets, load_settings
 from .control_local_models import (
+    MUSE_ALIAS,
+    MUSE_BASE,
+    MUSE_CONTEXT,
+    MUSE_ID,
     QWEN_ALIAS,
     QWEN_BASE,
     QWEN_CONTEXT,
     QWEN_ID,
     QWEN_NAME,
+    muse_ready,
 )
 from .credentials import private_directory
 from .library import Library, timestamp
@@ -70,8 +75,15 @@ class ControlStore:
             )
             db.execute("PRAGMA user_version=1")
         self.seed()
-        if QWEN_ID in load_settings().get("local_presets", []):
+        presets = load_settings().get("local_presets", [])
+        if QWEN_ID in presets:
             self.seed_qwen()
+        if MUSE_ID in presets and muse_ready():
+            self.seed_muse()
+        if directory is None:
+            from .studio_models import seed_profiles
+
+            seed_profiles(self)
         self.import_legacy()
 
     @contextmanager
@@ -98,6 +110,11 @@ class ControlStore:
             raise KeyError(identity)
         return json.loads(row[0])
 
+    def latest_update(self):
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM objects WHERE kind='update' ORDER BY rowid DESC LIMIT 1").fetchone()
+        return json.loads(row[0]) if row else None
+
     def list(self, kind):
         with self.connect() as db:
             return [
@@ -115,6 +132,23 @@ class ControlStore:
                 (kind, value["id"], json.dumps(value, ensure_ascii=False)),
             )
         return value
+
+    def save_reply(self, message, previous_run_id):
+        # Messages are read in rowid order. REPLACE would move a hidden answer
+        # after its replacement, breaking regeneration and automatic playback.
+        now = timestamp()
+        with self.connect() as db:
+            if previous_run_id:
+                db.execute(
+                    "UPDATE objects SET data=json_set(data,'$.superseded',json('true'),'$.updated',?) "
+                    "WHERE kind='message' AND json_extract(data,'$.conversation_id')=? "
+                    "AND json_extract(data,'$.run_id')=?",
+                    (now, message["conversation_id"], previous_run_id),
+                )
+            db.execute(
+                "INSERT INTO objects VALUES('message',?,?)",
+                (message["id"], json.dumps({**message, "updated": now}, ensure_ascii=False)),
+            )
 
     def remove(self, kind, identity):
         with self.connect() as db:
@@ -268,11 +302,31 @@ class ControlStore:
                         (kind, item["id"], json.dumps(item, ensure_ascii=False)),
                     )
 
+    def seed_muse(self):
+        provider = {
+            "id": MUSE_ID, "name": "Muse Glimmer 1.5 / llama.cpp",
+            "protocol": "openai", "base_url": MUSE_BASE, "local": True,
+            "enabled": True, "secret_ref": "builtin-model",
+        }
+        model = {
+            "id": MUSE_ID, "provider_id": MUSE_ID, "model_id": MUSE_ALIAS,
+            "name": "Meta Muse Glimmer 1.5 30B INT4 Q4_K (xhigh)",
+            "context": MUSE_CONTEXT, "max_tokens": 3072, "temperature": 1.0,
+            "timeout": 600, "stream": True, "enabled": True,
+            "capabilities": ["text", "tools", "vision"],
+        }
+        with self.connect() as db:
+            for kind, item in (("provider", provider), ("model", model)):
+                db.execute(
+                    "INSERT OR IGNORE INTO objects VALUES(?,?,?)",
+                    (kind, MUSE_ID, json.dumps(item, ensure_ascii=False)),
+                )
+
     def seed_qwen(self):
         # Apply the same first-class profile to new and existing databases.
         provider = {
             "id": QWEN_ID,
-            "name": "Qwen3.8 / llama.cpp",
+            "name": "Qwen4 / llama.cpp",
             "protocol": "openai",
             "base_url": QWEN_BASE,
             "local": True,
@@ -302,11 +356,22 @@ class ControlStore:
                 "SELECT data FROM objects WHERE kind='model' AND id=?", (QWEN_ID,)
             ).fetchone()
             existing = json.loads(row[0])
+            previous = dict(existing)
+            if existing.get("model_id") == "jui-qwen38-27b" and existing.get("provider_id") == QWEN_ID:
+                existing["model_id"] = QWEN_ALIAS
+                if existing.get("name") == "Qwen3.8-27B Heretic ARA i1-IQ3_M":
+                    existing["name"] = QWEN_NAME
+            db.execute(
+                "UPDATE objects SET data=json_set(data, '$.name', ?) WHERE kind='provider' "
+                "AND id=? AND json_extract(data, '$.name')=?",
+                (provider["name"], QWEN_ID, "Qwen3.8 / llama.cpp"),
+            )
             stock_before_tools = {**model, "capabilities": ["text"]}
             if {
                 k: v for k, v in existing.items() if k != "updated"
             } == stock_before_tools:
                 existing["capabilities"] = model["capabilities"]
+            if previous != existing:
                 db.execute(
                     "UPDATE objects SET data=? WHERE kind='model' AND id=?",
                     (json.dumps(existing, ensure_ascii=False), QWEN_ID),
@@ -382,6 +447,16 @@ class ControlStore:
             if ref
             else ""
         )
+
+    def roles_for(self, workspace_id):
+        roles = self.get("roles", "global")
+        try:
+            overrides = self.get("workspace_roles", workspace_id)
+        except KeyError:
+            return roles
+        for group in ("bindings", "agents"):
+            roles.setdefault(group, {}).update(overrides.get(group, {}))
+        return roles
 
     def resolve(self, role, roles=None, override=None):
         roles = roles or self.get("roles", "global")

@@ -67,6 +67,7 @@ public sealed partial class MainWindow
             }
             tabs.SelectedItem = tabs.MenuItems.Cast<NavigationViewItem>().Single(t => Equals(t.Tag, id));
             pageTitle.Text = Locale.Text(area.Label);
+            pageTitle.VerticalAlignment = VerticalAlignment.Center;
             AutomationProperties.SetName(tabs, pageTitle.Text);
         }
         finally { syncingNavigation = false; }
@@ -78,7 +79,7 @@ public sealed partial class MainWindow
         bool selectLumine = flags.Contains("--lumine") && !studioSubmitting && !StudioPending(studioJob);
         if (selectLumine) { studioTool="lumine2"; studioMode="game-play"; studioInput=""; studioJob=null; }
         bool floating = flags.Contains("--floating-captions");
-        string? target = floating || flags.Contains("--captions") ? "system-captions" : flags.Contains("--studio") ? "local-studio" : flags.Contains("--midi") ? "midi-process" : flags.Contains("--debug") ? "debug" : null;
+        var target = ShellNavigation.LaunchPage(flags);
         if (target == null) return;
         if (!ready) { pendingLaunchPage = target; pendingFloatingCaptions = floating; }
         else if (floating) Run(async () => { if (target != page || target != desiredPage) await ShowPage(target); OpenCaptionOverlay(); });

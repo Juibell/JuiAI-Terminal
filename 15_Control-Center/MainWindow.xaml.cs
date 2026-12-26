@@ -23,6 +23,12 @@ public sealed partial class MainWindow : Window
     private readonly TextBlock pageTitle = new() { FontSize = 22, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly TrayIcon tray;
     private bool ready;
+    private bool initializing, connected;
+    private readonly Button startChat;
+    private readonly Button modelButton, updateButton;
+    private readonly TextBlock modelTitle = new() { MaxWidth = 214, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Task initialConnection;
+    private bool connectionAttempted;
     private bool exiting;
     private bool closing;
     private bool syncingNavigation;
@@ -40,6 +46,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         desktopWork = new DesktopWork(vm.Client.Root);
+        initialConnection = Task.Run(vm.Client.Connect);
         audio = new AudioService(desktopWork.Enter);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 900));
         if (AppWindow.Presenter is OverlappedPresenter presenter) { presenter.PreferredMinimumWidth = 960; presenter.PreferredMinimumHeight = 640; }
@@ -54,10 +61,26 @@ public sealed partial class MainWindow : Window
         layout.RowDefinitions.Add(new RowDefinition());
         var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.Children.Add(pageTitle);
-        var refresh = Icon(Symbol.Refresh, Locale.Text("Refresh"), ReloadPage);
-        var newConversationButton = Icon(Symbol.Add, Locale.Text("New conversation"), async () => { await NewConversation(); await ShowPage("chat"); input?.Focus(FocusState.Programmatic); });
+        var refresh = Icon(Symbol.Refresh, Locale.Text("Refresh"), () => ready ? ReloadPage() : Initialize());
+        var newConversationButton = Icon(Symbol.Add, Locale.Text("New conversation"), async () =>
+        {
+            if (sending) return;
+            vm.ConversationId = null; vm.RunId = null; currentConversation = null;
+            await ShowPage("chat"); input?.Focus(FocusState.Programmatic);
+        });
+        startChat = newConversationButton;
+        startChat.IsEnabled = false;
         captionIndicator.Click += (_, _) => Run(() => ShowPage("system-captions"));
-        var headerCommands = Row(captionIndicator, newConversationButton, refresh);
+        modelButton = Icon(Symbol.Library, Locale.Text("Model and API"), () => QuickModels());
+        modelButton.Content = Row(new SymbolIcon(Symbol.Library), modelTitle, new FontIcon { Glyph = "\uE70D", FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+        modelButton.Visibility = Visibility.Collapsed;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(modelButton, "QuickModels");
+        updateButton = Icon(Symbol.Download, Locale.Text("Check for updates"), () => ShowPage("updates"));
+        updateButton.Visibility = Visibility.Collapsed;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(updateButton, "UpdateNotice");
+        var headerCommands = Row(captionIndicator, modelButton, updateButton, newConversationButton, refresh);
+        header.SizeChanged += (_, _) => modelTitle.MaxWidth = header.ActualWidth switch { < 600 => 0, < 820 => 130, _ => 214 };
+        pageTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         Grid.SetColumn(headerCommands, 1); header.Children.Add(headerCommands);
         layout.Children.Add(header); Grid.SetRow(notice, 1); layout.Children.Add(notice);
         Grid.SetRow(tabs, 2); layout.Children.Add(tabs);
@@ -73,28 +96,58 @@ public sealed partial class MainWindow : Window
             BuildAreas();
         };
         refreshShellLanguage();
-        navigation.SelectionChanged += (_, e) => { if (ready && !syncingNavigation && e.SelectedItemContainer?.Tag is string area) Run(() => ShowPage(routes.Resume(area))); };
+        navigation.SelectionChanged += (_, e) =>
+        {
+            if (syncingNavigation || e.SelectedItemContainer?.Tag is not string area) return;
+            if (ready) Run(() => ShowPage(routes.Resume(area)));
+            else { pendingLaunchPage = routes.Resume(area); pendingFloatingCaptions = false; }
+        };
         tabs.SelectionChanged += (_, e) => { if (ready && !syncingNavigation && e.SelectedItemContainer?.Tag is string id && id != desiredPage) Run(() => ShowPage(id)); };
         Root.Children.Add(navigation);
         navigation.PaneOpened += (_, _) => UpdatePaneButtonLabel();
         navigation.PaneClosed += (_, _) => UpdatePaneButtonLabel();
-        Root.Loaded += (_, _) => { UpdatePaneButtonLabel(); Run(Initialize, false); };
-        Closed += (_, _) => { lifetime.Cancel(); captionOverlay?.Close(); speech.Cancel(); debugCancellation?.Cancel(); audio.Dispose(); tray.Dispose(); vm.Client.Dispose(); };
+        var initialFlags = Environment.GetCommandLineArgs();
+        var connecting = Stack(Text(Locale.Text("Connecting to the local controller"), 16));
+        connecting.Children.Add(new ProgressBar { IsIndeterminate = true });
+        pageTitle.Text = Locale.Text("Conversations");
+        if (ShellNavigation.LaunchPage(initialFlags) == null && !initialFlags.Contains("--lumine"))
+        {
+            startupDraft = MessageBox();
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(startupDraft, "StartupDraft");
+            connecting.Children.Add(startupDraft);
+        }
+        connecting.VerticalAlignment = VerticalAlignment.Bottom;
+        pageHost.Children.Add(connecting);
+        Root.Loaded += (_, _) => { UpdatePaneButtonLabel(); startupDraft?.Focus(FocusState.Programmatic); Run(Initialize, false); };
+        Closed += (_, _) => { lifetime.Cancel(); LeaveHaruPage(); LeaveAvatarPage(); captionOverlay?.Close(); speech.Cancel(); debugCancellation?.Cancel(); audio.Dispose(); tray.Dispose(); vm.Client.Dispose(); };
     }
 
     private async Task Initialize()
     {
-        if (ready) return;
+        if (ready || initializing) return;
+        initializing = true;
+        try { await InitializeCore(); } finally { initializing = false; }
+    }
+    private async Task InitializeCore()
+    {
         using (desktopWork.Enter())
         {
-            await vm.Client.Connect();
-            await vm.Refresh(); await vm.RefreshConversations();
+            if (!connected)
+            {
+                var attempt = connectionAttempted ? vm.Client.Connect() : initialConnection;
+                connectionAttempted = true;
+                await attempt;
+                connected = true;
+            }
+            await Task.WhenAll(vm.Refresh(), vm.RefreshConversations());
         }
         ready = true;
+        startChat.IsEnabled = true;
+        UpdateBadge(vm.State["latest_update"]);
         var args = Environment.GetCommandLineArgs();
         if (args.Contains("--lumine")) studioTool = "lumine2";
         bool floating = pendingLaunchPage == null ? args.Contains("--floating-captions") : pendingFloatingCaptions;
-        var initial = pendingLaunchPage ?? (floating || args.Contains("--captions") ? "system-captions" : args.Contains("--studio") ? "local-studio" : args.Contains("--midi") ? "midi-process" : args.Contains("--debug") ? "debug" : "chat");
+        var initial = pendingLaunchPage ?? ShellNavigation.LaunchPage(args) ?? "chat";
         await ShowPage(initial);
         if (floating) OpenCaptionOverlay();
         if (page == "chat") input?.Focus(FocusState.Programmatic);
@@ -105,15 +158,19 @@ public sealed partial class MainWindow : Window
         }, lifetime.Token, vm.State["event_cursor"]?.GetValue<long>() ?? 0);
         if (args.Contains("--ui-smoke"))
         {
-            if (initial == "midi-process") await MidiUiSmoke();
+            if (initial == "chat" && args.Contains("--routing-smoke")) await RoutingUiSmoke();
+            else if (initial == "resources") await ResourcesUiSmoke();
+            else if (initial == "midi-process") await MidiUiSmoke();
             else if (initial == "local-studio") await StudioUiSmoke();
+            else if (initial == "avatar") await AvatarUiSmoke();
+            else if (initial == "pocora") await PocoraSmoke();
             else await UiSmoke();
         }
     }
 
     private void UpdateMainBrainStatus()
     {
-        if (chatMainBrain != null) chatMainBrain.Text = Locale.Text("Default main model · ") + vm.MainModelName;
+        RefreshModelButton();
     }
 
     private async Task ShowPage(string id)
@@ -124,6 +181,10 @@ public sealed partial class MainWindow : Window
         try
         {
             if (id != desiredPage) return;
+            LeaveHaruPage();
+            LeaveAvatarPage();
+            renderSeparation = null;
+            if (page == "music-separation") audio.StopPlayback();
             if (page == "voice-processing")
             {
                 renderVoiceProcessing = null;
@@ -139,23 +200,33 @@ public sealed partial class MainWindow : Window
             }
             renderMidi = null;
             renderCaptions = null;
+            if (page == "local-studio" && id != page) turnCapture?.Cancel();
             renderStudio = null;
+            renderUpdate = null;
             updateApprovalLayout = null;
+            if (page == "chat") RememberDraft();
             page = id; pageHost.Children.Clear();
             SelectRoute(id);
+            startChat.Visibility = id is "chat" or "history" ? Visibility.Visible : Visibility.Collapsed;
+            RefreshModelButton();
             if (id == "tools" && notice.ActionButton != null) notice.IsOpen = false;
             switch (id)
             {
                 case "chat": await ChatPage(); break;
+                case "avatar": await AvatarPage(); break;
+                case "pocora": await AvatarPage(pocora: true); break;
                 case "history": await HistoryPage(); break;
                 case "agents": AgentsPage(); break;
                 case "models": ModelsPage(); break;
                 case "debug": DebugPage(); break;
                 case "local-studio": await StudioPage(); break;
+                case "resources": ResourcePage(); break;
                 case "workspace": await WorkspacePage(); break;
                 case "memory": MemoryPage(); break;
                 case "voice": VoicePage(); break;
                 case "voice-processing": await VoiceProcessingPage(); break;
+                case "music-separation": await SeparationPage(); break;
+                case "live-voice-chat": HaruPage(); break;
                 case "midi-process": MidiPage(); break;
                 case "system-captions": CaptionsPage(); break;
                 case "tools": await ToolsPage(); break;
@@ -217,6 +288,7 @@ public sealed partial class MainWindow : Window
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 }; content.Children.Add(new SymbolIcon(symbol)); content.Children.Add(new TextBlock { Text = label }); button.Content = content; return button;
     }
     private static TextBlock Text(string value, int size = 14) => new() { Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    private static Microsoft.UI.Xaml.Media.Brush BrushFor(string name) => (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[name];
     private static StackPanel Stack(params UIElement[] children)
     {
         var panel = new StackPanel { Spacing = 12 };

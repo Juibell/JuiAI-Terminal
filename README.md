@@ -6,6 +6,12 @@
 
 JuiAI Terminal is a native Windows desktop app for working with AI models and agents. Connect a model you already run, or add an API provider, then use the same window to chat, manage workspace memory, test speech and vision models, and review tool requests.
 
+## New in 0.4.0
+
+**Settings → Search and voice → Voice and devices** adds chat recognition routing. The default follows the bound recognizer. For the supported local pair, Speed prefers Cohere Transcribe 2, Quality uses FireRedASR2-LLM, and Automatic favors Cohere for clips up to 12 seconds or under resource pressure. Explicit workspace bindings, other recognizers and API connections stay fixed. A failed recognition is not replayed. Recognition history is session-only and contains timings, not audio or transcripts.
+
+**Models and agents → Model resources** shows queue order, wait times, sampled process memory and eligible cancellation controls. CPU preparation is optional. Local tools and models need their own compatible runtimes and weights; the portable package contains the desktop app and controller, not third-party AI installations or keys. Review tool permissions before granting access to a workspace. Limited approval-free actions can be turned off under Tools and approvals.
+
 ## Install on Windows
 
 1. Download **JuiAI-Terminal** for Windows x64 from the [latest release](https://github.com/Juibell/JuiAI-Terminal/releases/latest). Choose the Windows release ZIP under **Assets**.

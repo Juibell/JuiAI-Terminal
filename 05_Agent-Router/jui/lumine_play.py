@@ -8,7 +8,6 @@ import subprocess
 import time
 import wave
 
-import numpy as np
 
 from . import lumine_bridge as bridge
 from . import whisper_cpu
@@ -60,6 +59,7 @@ def check_local_headroom():
 
 
 async def listen(session, window):
+    import numpy as np
     from collections import deque
     from queue import Empty, Full, Queue
 

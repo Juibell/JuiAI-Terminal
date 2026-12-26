@@ -12,6 +12,8 @@ public sealed class AudioService(Func<IDisposable> beginWork) : IDisposable
     private TaskCompletionSource<byte[]>? recorded;
     private WaveOutEvent? player;
     private WaveFileReader? reader;
+    private readonly List<AudioFileReader> mixReaders = [];
+    private readonly Dictionary<string, VolumeSampleProvider> mixLevels = [];
     private Stream? playback;
     public bool Recording => capture != null;
     public IReadOnlyList<string> Inputs => Enumerable.Range(0, WaveIn.DeviceCount).Select(i => WaveIn.GetCapabilities(i).ProductName).ToArray();
@@ -75,6 +77,31 @@ public sealed class AudioService(Func<IDisposable> beginWork) : IDisposable
             throw;
         }
     }
+    public void SetMixLevel(string path, float gain)
+    {
+        if (mixLevels.TryGetValue(path, out var level)) level.Volume = gain;
+    }
+    public void PlayMix(IReadOnlyDictionary<string, float> levels, int device)
+    {
+        StopPlayback();
+        try
+        {
+            var mix = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(44100, 2));
+            foreach (var (path, gain) in levels)
+            {
+                var file = new AudioFileReader(path);
+                mixReaders.Add(file);
+                ISampleProvider source = file;
+                if (source.WaveFormat.Channels == 1) source = new MonoToStereoSampleProvider(source);
+                if (source.WaveFormat.SampleRate != 44100) source = new WdlResamplingSampleProvider(source, 44100);
+                var level = new VolumeSampleProvider(source) { Volume = gain };
+                mixLevels[path] = level;
+                mix.AddMixerInput(level);
+            }
+            StartPlayer(new SampleToWaveProvider16(mix), device);
+        }
+        catch { StopPlayback(); throw; }
+    }
     private void StartPlayer(IWaveProvider source, int device)
     {
         var lease = playbackLease = beginWork();
@@ -85,6 +112,9 @@ public sealed class AudioService(Func<IDisposable> beginWork) : IDisposable
     public void StopPlayback()
     {
         player?.Stop(); player?.Dispose(); player = null;
+        foreach (var file in mixReaders) file.Dispose();
+        mixReaders.Clear();
+        mixLevels.Clear();
         reader?.Dispose(); reader = null; playback?.Dispose(); playback = null;
         playbackLease?.Dispose(); playbackLease = null;
     }

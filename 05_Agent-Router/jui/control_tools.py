@@ -15,6 +15,43 @@ def fingerprint(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
+def category_for(action):
+    if action in {"inspect_browser", "open_google", "search_news", "open_project_folder"}:
+        return "desktop"
+    if action in {"run_command", "windows_image_check"}:
+        return "commands"
+    return "git" if action == "git_status" else "workspace"
+
+
+def windows_image_check():
+    # Only the system binary receives elevation; no shell, script or model arguments.
+    from pathlib import Path
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+    import win32process
+    from win32com.shell import shell, shellcon
+
+    system = Path(win32api.GetSystemDirectory())
+    try:
+        handle = shell.ShellExecuteEx(
+            fMask=shellcon.SEE_MASK_NOCLOSEPROCESS, lpVerb="runas",
+            lpFile=str(system / "Dism.exe"), lpParameters="/Online /Cleanup-Image /CheckHealth",
+            lpDirectory=str(system), nShow=win32con.SW_SHOWNORMAL,
+        )["hProcess"]
+    except (OSError, pywintypes.error) as exc:
+        if getattr(exc, "winerror", None) == 1223:
+            return {"success": False, "status": "cancelled_by_user"}
+        raise
+    try:
+        win32event.WaitForSingleObject(handle, win32event.INFINITE)
+        code = win32process.GetExitCodeProcess(handle)
+        return {"success": code == 0, "exit_code": code}
+    finally:
+        handle.Close()
+
+
 class ToolBroker:
     def __init__(self, control):
         self.control = control
@@ -36,7 +73,6 @@ class ToolBroker:
     async def approval(self, agent, action, arguments, preview):
         stage, run = self.context(agent)
         identity = uuid.uuid4().hex
-        future = asyncio.get_running_loop().create_future()
         item = {
             "id": identity,
             "run_id": run["id"],
@@ -50,6 +86,17 @@ class ToolBroker:
             "status": "pending",
             "expires": time.time() + 120,
         }
+        prefs = self.control.store.get("preferences", "tools")
+        allowlisted = (
+            action in {"open_project_folder", "workspace_capacity", "git_status"} and arguments == {}
+            or action in {"list_files", "read_file"} and set(arguments) == {"path"}
+        )
+        if allowlisted and prefs.get("skip_bounded_approval") is True and prefs.get(category_for(action)) is True:
+            item.update(status="approved", decision="allowlist")
+            self.control.store.put("approval", item)
+            self.control.emit("approval_changed", id=identity, run_id=run["id"])
+            return item
+        future = asyncio.get_running_loop().create_future()
         self.control.store.put("approval", item)
         self.pending[identity] = future
         self.control.emit("approval", approval=item, run_id=run["id"])
@@ -58,13 +105,7 @@ class ToolBroker:
             current, _ = self.context(agent)
             if current["nonce"] != item["stage_nonce"] or not accepted:
                 raise ValueError("Operation was not approved")
-            category = (
-                "workspace"
-                if action == "write_file"
-                else "commands"
-                if action == "run_command"
-                else "desktop"
-            )
+            category = category_for(action)
             if not self.control.store.get("preferences", "tools").get(category):
                 self.control.store.put(
                     "approval",
@@ -114,32 +155,42 @@ class ToolBroker:
 
     async def call(self, agent, action, arguments):
         _stage, run = self.context(agent)
+        if (run.get("mode") == "smart" and not run.get("search")
+                and action in {"open_google", "search_news"}):
+            raise ValueError("Web search is disabled for this turn")
         root = run["workspace"]
         settings = self.control.store.get("preferences", "tools")
-        category = (
-            "desktop"
-            if action
-            in {"inspect_browser", "open_google", "search_news", "open_project_folder"}
-            else "git"
-            if action == "git_status"
-            else "commands"
-            if action == "run_command"
-            else "workspace"
-        )
+        category = category_for(action)
         if not settings.get(category, False):
             raise ValueError("Tool category is disabled")
         profile = run["profiles"][agent]
         cloud_guard(profile, True, run["policy"])
         self.control.change_run(run["id"], sensitive=True)
-        if action == "list_files":
-            return plugins.list_files(arguments.get("path", "."), root)
-        if action == "read_file":
-            return plugins.read_file(arguments["path"], root)
-        if action == "git_status":
-            return await asyncio.to_thread(plugins.git_status, root)
         item = None
         try:
-            if action == "write_file":
+            if action in {"workspace_capacity", "windows_image_check", "open_project_folder", "git_status", "inspect_browser", "open_google"} and arguments != {}:
+                raise ValueError("This operation accepts no arguments")
+            if action in {"list_files", "read_file"}:
+                path = arguments.get("path", "." if action == "list_files" else None)
+                if set(arguments) - {"path"} or not isinstance(path, str):
+                    raise ValueError("Expected a relative workspace path")
+                plugins.workspace_path(path, root)
+                item = await self.approval(agent, action, {"path": path}, path)
+                operation = plugins.list_files if action == "list_files" else plugins.read_file
+                result = await asyncio.to_thread(operation, path, root)
+            elif action == "git_status":
+                item = await self.approval(agent, action, {}, root)
+                result = await asyncio.to_thread(plugins.git_status, root)
+            elif action in {"workspace_capacity", "windows_image_check"}:
+                preview = root if action == "workspace_capacity" else "System32\\Dism.exe /Online /Cleanup-Image /CheckHealth (Windows administrator)"
+                item = await self.approval(agent, action, {}, preview)
+                self.context(agent)
+                if action == "workspace_capacity":
+                    usage = await asyncio.to_thread(shutil.disk_usage, root)
+                    result = {"success": True, "total_bytes": usage.total, "free_bytes": usage.free}
+                else:
+                    result = await asyncio.to_thread(windows_image_check)
+            elif action == "write_file":
                 path = plugins.workspace_path(arguments["path"], root)
                 text = arguments["content"]
                 if (
@@ -214,13 +265,9 @@ class ToolBroker:
                 "search_news",
                 "open_project_folder",
             }:
-                if action != "inspect_browser":
-                    item = await self.approval(
-                        agent,
-                        action,
-                        arguments,
-                        json.dumps(arguments, ensure_ascii=False),
-                    )
+                item = await self.approval(
+                    agent, action, arguments, json.dumps(arguments, ensure_ascii=False),
+                )
                 # Bypass only the legacy coarse grant check, never this broker's approval.
                 result = await plugins.desktop_serial(action, arguments, approved=True)
                 result.pop("image_png", None)
@@ -231,7 +278,7 @@ class ToolBroker:
                     "approval",
                     {
                         **self.control.store.get("approval", item["id"]),
-                        "status": "executed",
+                        "status": "executed" if result.get("success") else "failed",
                     },
                 )
             self.control.emit(

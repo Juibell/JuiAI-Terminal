@@ -81,7 +81,7 @@ public sealed partial class MainWindow
         var providers = vm.State["providers"]!.AsArray();
         var allModels = vm.State["models"]!.AsArray().Where(m => m!["enabled"]?.GetValue<bool>() == true &&
             providers.Any(p => p?["enabled"]?.GetValue<bool>() == true && p["id"]?.ToString() == m["provider_id"]?.ToString())).ToArray();
-        var selectedModel = Combo(Locale.Text("Model profile"), allModels.Select(m => new Choice(m!["id"]!.ToString(), m["name"]!.ToString())), debugPreset ?? vm.MainModelId);
+        var selectedModel = Combo(Locale.Text("Model profile"), allModels.Select(m => new Choice(m!["id"]!.ToString(), m["name"]!.ToString())), debugPreset ?? vm.EffectiveModel("main", vm.WorkspaceId));
         var kind = Combo(Locale.Text("Test"), Array.Empty<Choice>());
         var details = Text("", 12);
         var prompt = Field(Locale.Text("Input text"), Locale.Text("Hello, Jui. Good morning. Let's get started."), true);
@@ -143,6 +143,7 @@ public sealed partial class MainWindow
             var revision = debugRevision;
             var selection = Selected(selectedModel);
             var mode = Selected(kind);
+            if (mode == "asr") PrepareRecognition(Profile()?["provider_id"]?.ToString());
             var picker = new FileOpenPicker();
             foreach (var extension in mode == "vision" ? new[] { ".png", ".jpg", ".jpeg" } : new[] { ".wav", ".mp3", ".flac", ".m4a" }) picker.FileTypeFilter.Add(extension);
             InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
@@ -196,6 +197,7 @@ public sealed partial class MainWindow
             if (mode != "asr" && string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException(Locale.Text("Enter some test text."));
             SetBusy(true);
             CancellationTokenSource? cancellation = null;
+            var elapsed = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             try
             {
                 var provider = Provider()!;
@@ -205,7 +207,16 @@ public sealed partial class MainWindow
                 var request = BeginDebug(); cancellation = request.Cancellation;
                 var token = cancellation.Token;
                 var identity = request.Id;
-                var stopwatch = Stopwatch.StartNew(); status.Text = Locale.Text("Waiting for the model"); result.Text = "";
+                var stopwatch = Stopwatch.StartNew();
+                double? requestSeconds = null;
+                status.Text = Locale.Text("Waiting for the model");
+                result.Text = "";
+                elapsed.Tick += (_, _) =>
+                {
+                    if (revision == debugRevision && !token.IsCancellationRequested)
+                        status.Text = Locale.Format("Waiting for the model · {0:F0} s", stopwatch.Elapsed.TotalSeconds);
+                };
+                elapsed.Start();
                 if (mode == "tts")
                 {
                     var native = provider["protocol"]?.ToString() == "native-tts";
@@ -229,14 +240,22 @@ public sealed partial class MainWindow
                 else
                 {
                     var value = await vm.Client.DebugText(new { request_id = identity, model_ref = model, workspace_id = vm.WorkspaceId, confirm_external = true, prompt = text, mode, image = mode == "vision" ? image : null }, token);
+                    requestSeconds = value["elapsed_ms"]?.GetValue<double>() / 1000;
                     result.Text = value["text"]?.ToString() ?? "";
                     if (mode == "tools") result.Text += Locale.Text("\n\nProposed tool calls (not executed)\n") + value["tool_calls"]?.ToJsonString(new() { WriteIndented = true });
                 }
-                status.Text = Locale.Format("Completed · {0:F2} s", stopwatch.Elapsed.TotalSeconds);
+                status.Text = requestSeconds is double seconds
+                    ? Locale.Format("Completed · {0:F2} s total · {1:F2} s model request", stopwatch.Elapsed.TotalSeconds, seconds)
+                    : Locale.Format("Completed · {0:F2} s", stopwatch.Elapsed.TotalSeconds);
             }
             catch (OperationCanceledException) { status.Text = Locale.Text("Canceled"); }
             catch (Exception error) { status.Text = Locale.Text("Test failed"); result.Text = error.Message; }
-            finally { if (cancellation != null) EndDebug(cancellation); SetBusy(false); }
+            finally
+            {
+                elapsed.Stop();
+                if (cancellation != null) EndDebug(cancellation);
+                SetBusy(false);
+            }
         }
 
         async Task TranscribeRecording()
@@ -258,6 +277,7 @@ public sealed partial class MainWindow
             if (debugCancellation != null) throw new InvalidOperationException(Locale.Text("Stop the active test first."));
             if (audio.Recording) throw new InvalidOperationException(Locale.Text("Stop recording on the other page first."));
             StopSpeech(); audio.Start(inputDevice); debugRecording = true; SetBusy(true); status.Text = Locale.Text("Recording");
+            PrepareRecognition(Profile()?["provider_id"]?.ToString());
             debugRecordTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(39) };
             debugRecordTimer.Tick += (_, _) => { debugRecordTimer.Stop(); if (debugRecording) Run(TranscribeRecording); };
             debugRecordTimer.Start();

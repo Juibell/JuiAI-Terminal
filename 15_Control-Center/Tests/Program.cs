@@ -10,7 +10,35 @@ if (args.Contains("--midi-smoke"))
     await MidiChecks.Run(JuiClient.FindRoot());
     return;
 }
+if (args.Contains("--sakana-smoke"))
+{
+    Console.WriteLine(await SakanaCode.Run("version"));
+    try { Console.WriteLine(await SakanaCode.Run("doctor")); }
+    catch (InvalidOperationException error) when (error.Message == Locale.Text("Sign in to Sakana Code first."))
+    {
+        Console.WriteLine(error.Message);
+    }
+    return;
+}
 int checks = 0;
+var ask = SakanaCode.Command("ask", Guid.Empty);
+Check(ask.RedirectStandardInput && ask.CreateNoWindow && !ask.UseShellExecute &&
+    ask.ArgumentList.Last() == Guid.Empty.ToString("N"), "Sakana prompts are not on the command line");
+Check(!SakanaCode.Command("login").RedirectStandardInput, "Sakana sign-in belongs to the official CLI");
+var legacyUpdate = JsonNode.Parse("""{"status":"failed","result":{"updated":["hermes"],"failed":[{"tool":"opencode","error":"\u66f4\u65b0\u5931\u8d25"}]}}""")!;
+Check(UpdatePresentation.Status(legacyUpdate) == "Partially updated", "distinguish partial from total failure");
+Check(UpdatePresentation.Tool(legacyUpdate, "hermes").Phase == "Updated", "older reports retain individual successes");
+Check(UpdatePresentation.Tool(legacyUpdate, "opencode") == ("Failed", "更新失败"), "legacy errors render as decoded text");
+var liveUpdate = JsonNode.Parse("""{"status":"running","tools":{"openclaw":{"phase":"Verifying executable and version"}}}""")!;
+Check(UpdatePresentation.Tool(liveUpdate, "openclaw").Phase == "Verifying executable and version", "keep live update stages");
+using (var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0))
+{
+    listener.Start();
+    var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    Check(JuiClient.MayHaveListener(port), "probe a live listener before deciding to launch");
+    listener.Stop();
+    Check(!JuiClient.MayHaveListener(port), "do not wait for HTTP on an unused port");
+}
 var idleRoot = Directory.CreateTempSubdirectory();
 try
 {
@@ -29,11 +57,17 @@ try
 }
 finally { idleRoot.Delete(true); }
 var routes = new ShellNavigation();
+Check(ShellNavigation.LaunchPage(["--avatar"]) == "avatar", "Avatar command-line entry");
+Check(ShellNavigation.LaunchPage(["--pocora"]) == "pocora" && new ShellNavigation().Visit("pocora").Id == "conversations", "PoCoRA has a separate stage");
 Check(ShellNavigation.Areas.Select(a => a.Id).SequenceEqual(["conversations", "workspace", "models", "audio", "settings"]), "four work areas and a settings footer");
 Check(ShellNavigation.Areas.SelectMany(a => a.Tabs).Select(t => t.Page).Order().SequenceEqual(
-    new[] { "chat", "history", "agents", "models", "debug", "local-studio", "workspace", "memory", "voice", "voice-processing", "system-captions", "midi-process", "tools", "updates", "settings" }.Order()), "all destinations map exactly once");
+    new[] { "chat", "history", "avatar", "pocora", "agents", "models", "debug", "local-studio", "resources", "workspace", "memory", "voice", "voice-processing", "music-separation", "live-voice-chat", "system-captions", "midi-process", "tools", "updates", "settings" }.Order()), "all destinations map exactly once");
+Check(ShellNavigation.LaunchPage(["--resources"]) == "resources" && new ShellNavigation().Visit("resources").Id == "models", "resource center opens inside Models and agents");
+Check(new ShellNavigation().Visit("music-separation").Id == "audio", "music separation belongs to Audio studio");
 Check(ShellNavigation.Areas.Select(a => routes.Resume(a.Id)).SequenceEqual(["chat", "workspace", "models", "voice-processing", "settings"]), "area landing pages");
-foreach (var (leaf, area) in new[] { ("midi-process","audio"), ("history","conversations"), ("debug","models"), ("tools","settings") })
+Check(ShellNavigation.LaunchPage(["--haru"]) == "live-voice-chat", "Haru command-line entry selects only the voice page");
+Check(ShellNavigation.LaunchPage(["--debug", "--studio"]) == "local-studio" && ShellNavigation.LaunchPage([]) == null, "existing launch precedence and default");
+foreach (var (leaf, area) in new[] { ("live-voice-chat","audio"), ("midi-process","audio"), ("history","conversations"), ("debug","models"), ("tools","settings") })
     Check(routes.Visit(leaf).Id == area && routes.Resume(area) == leaf, "explicit route and restore: " + leaf);
 routes.Visit("chat");
 Check(routes.Resume("conversations") == "chat" && routes.Resume("audio") == "midi-process" && new ShellNavigation().Resume("audio") == "voice-processing", "deep links override only their area; restart resets tabs");
@@ -53,6 +87,12 @@ using var client = new JuiClient(transport);
 var vm = new ControlViewModel(client);
 await vm.Refresh();
 Check(vm.WorkspaceId == "test", "workspace selection");
+vm.State["workspace_roles"] = JsonNode.Parse("""[{"id":"test","bindings":{"main":"alternate","code":"alternate","tts":"audio"},"agents":{"openclaw":"main"}}]""");
+Check(vm.EffectiveModel("main","test") == "alternate" && vm.EffectiveModel("main","other") == "main", "workspace overrides stay scoped");
+Check(vm.EffectiveModel("hermes","test") == "alternate" && vm.EffectiveModel("openclaw","test") == "main", "agent assignment then inherited reasoning");
+Check(vm.EffectiveModel("tts","test") == "audio" && vm.EffectiveModel("asr","test") == null, "voice roles do not fall back to text");
+Check(vm.EffectiveModel("opencode","test") == "main", "explicit global agent override wins over inherited code role");
+Check(UpdatePresentation.Available(JsonNode.Parse("""{"tools":{"hermes":{"phase":"Update available"},"opencode":{"phase":"Failed"}}}""")) == 1, "exclude failed checks from update badge");
 Check(vm.ModelChoices("text").Select(choice => choice.Id).SequenceEqual(["main", "alternate"]), "enabled/capability filtering");
 Check(vm.ModelChoices("tts").Single().Id == "audio", "voice role filtering");
 Check(vm.WorkspaceChoices().Single().Name == "Test workspace", "workspace contract");

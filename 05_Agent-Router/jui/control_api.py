@@ -4,6 +4,7 @@ import json
 import re
 import subprocess
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
@@ -11,9 +12,16 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from . import recognition
 from .config import APP, ROOT, load_secrets, load_settings, router_python
-from .control_local_models import MANAGED_MODELS
+from .control_local_models import MANAGED_MODELS, MUSE_ID
 from .control_models import cloud_guard, endpoint, search
+from .control_resources import (
+    WORKLOADS,
+    cancel_ticket,
+    resource_snapshot,
+    workload_catalog,
+)
 from .control_store import AGENTS, ROLES
 from .control_voice import (
     synthesize as voice_synthesize,
@@ -21,6 +29,7 @@ from .control_voice import (
 from .control_voice import (
     transcribe as voice_transcribe,
 )
+from .gpu_scheduler import slot
 from .language import localize_error, localize_update
 from .work_gate import work_handle
 
@@ -32,7 +41,8 @@ def shutdown_gate(c):
     import pywintypes
 
     idle(c)
-    if c.active_requests or c.active_stage or c.broker.pending or c.gpu_lock.locked():
+    if (c.active_requests or c.active_stage or c.broker.pending or c.gpu_lock.locked()
+            or (c.update_worker and not c.update_worker.done())):
         raise HTTPException(409, "Tasks are still active. Nothing was stopped.")
     # A desktop activity holds a shared handle until completion, including local-only MIDI.
     try:
@@ -58,6 +68,11 @@ async def shutdown(request: Request):
 
     # No await between checking, acquiring the exclusive gate and closing admission.
     c.shutdown_handle = shutdown_gate(c)
+    # Windows Proactor can leave wait_closed() pending after a peer disconnect
+    # (WinError 10022). Bound only the idle drain, before the launcher's 15s deadline.
+    config = getattr(server, "config", None)
+    if config is not None and config.timeout_graceful_shutdown is None:
+        config.timeout_graceful_shutdown = 5
     server.should_exit = True
     return {"stopping": True}
 
@@ -76,6 +91,8 @@ def idle(c):
         or c.debug_workers
         or c.voice_processing.running
         or getattr(getattr(c, "studio", None), "running", [])
+        or getattr(getattr(c, "haru", None), "active", False)
+        or getattr(c, "avatar_busy", False)
         or c.maintenance
         or (getattr(c, "caption_session", None) and not c.caption_session.task.done())
     ):
@@ -92,6 +109,7 @@ async def state(request: Request):
         "providers": [c.store.public_provider(p) for p in c.store.list("provider")],
         "models": c.store.list("model"),
         "roles": c.store.get("roles", "global"),
+        "workspace_roles": c.store.list("workspace_roles"),
         "workspaces": c.store.library.list("workspace"),
         "workspace_id": c.store.library.preferences()["workspace_id"],
         "policies": c.store.list("policy"),
@@ -103,6 +121,7 @@ async def state(request: Request):
         "voice_processing_running": c.voice_processing.running,
         "needs_restart": c.uncertain,
         "maintenance": c.maintenance,
+        "latest_update": c.store.latest_update(),
     }
 
 
@@ -226,15 +245,95 @@ async def delete_conversations(body: Selection, request: Request):
                     )
         # Deleted content must not remain replayable through the event journal.
         db.execute("DELETE FROM events")
+    c.helper_cache.forget(set(body.ids))
     return {"deleted": len(set(body.ids))}
+
+
+@router.get("/resources")
+async def resources(request: Request):
+    return await resource_snapshot(control(request))
+
+
+@router.get("/resources/catalog")
+async def resource_catalog():
+    return await asyncio.to_thread(workload_catalog)
+
+
+@router.post("/resources/tasks/{ticket}/cancel")
+async def cancel_gpu_task(ticket: str, request: Request):
+    return await cancel_ticket(control(request), ticket)
+
+
+@router.post("/resources/{identity}/release")
+async def release_model(identity: str, request: Request):
+    c = control(request)
+    if identity not in MANAGED_MODELS:
+        raise HTTPException(404, "Model not found")
+    if identity in c.local_models.loading or identity in getattr(c.gpu_lock, "active", {}).values():
+        return {"status": "busy"}
+    if c.local_models.retained != identity:
+        return {"status": "idle"}
+    c.local_models.release(identity)
+    return {"status": "releasing"}
+
+
+@router.post("/models/prepare-specialists")
+async def prepare_specialists(request: Request):
+    c = control(request)
+    return await prepare_cpu(c, c.specialist_runtime)
+
+
+@router.post("/models/prepare-cohere")
+async def prepare_cohere(request: Request):
+    c = control(request)
+    return await prepare_cpu(c, c.asr_runtime)
+
+
+@router.post("/models/prepare-firered")
+async def prepare_firered(request: Request):
+    c = control(request)
+    return await prepare_cpu(c, c.firered_runtime)
+
+
+async def prepare_cpu(c, pool):
+    if not pool or not pool.allowed():
+        return {"status": "disabled"}
+    if c.uncertain or c.shutdown_handle or c.broker.pending or c.gpu_lock.locked():
+        return {"status": "busy"}
+    try:
+        idle(c)
+    except HTTPException:
+        return {"status": "busy"}
+    return {"status": await pool.hint()}
+
+
+class PreheatInput(BaseModel):
+    model_ref: Literal["bonsai", "muse15", "qwen38"]
+    typing: bool = False
+
+
+@router.post("/models/preheat")
+async def preheat_model(body: PreheatInput, request: Request):
+    c = control(request)
+    if body.typing and (body.model_ref != "bonsai"
+                        or not c.store.get("preferences", "preheat").get("typing")):
+        return {"status": "disabled"}
+    try:
+        idle(c)
+    except HTTPException:
+        return {"status": "busy"}
+    if c.uncertain or c.shutdown_handle or c.active_stage or c.broker.pending:
+        return {"status": "busy"}
+    profile = c.store.resolve("main", override=body.model_ref)
+    return {"status": await c.local_models.preheat(profile, c.engine)}
 
 
 class MessageInput(BaseModel):
     prompt: str = Field(min_length=1, max_length=24000)
-    mode: Literal["auto", "chat", "general", "code", "research", "pipeline"] = "auto"
+    mode: Literal["auto", "smart", "chat", "general", "code", "research", "pipeline"] = "auto"
     model_ref: str | None = None
     use_memory: bool = True
-    use_search: bool = False
+    use_search: bool | None = None
     image: str | None = Field(default=None, max_length=4_000_000)
     regenerate_run_id: str | None = None
 
@@ -253,7 +352,11 @@ async def message(identity: str, body: MessageInput, request: Request):
         raw = b64decode(body.image.split(",", 1)[1], validate=True)
         if not raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
             raise ValueError("Image signature does not match PNG/JPEG")
-    return control(request).submit(identity, **body.model_dump())
+    c = control(request)
+    options = body.model_dump()
+    if options["use_search"] is None:
+        options["use_search"] = c.store.get("preferences", "search").get("enabled") is True
+    return c.submit(identity, **options)
 
 
 @router.get("/runs/{identity}")
@@ -261,6 +364,16 @@ async def run(identity: str, request: Request):
     value = dict(control(request).store.get("run", identity))
     value.pop("profiles", None)
     return localize_error(value)
+
+
+@router.get("/runs/{identity}/progress")
+async def progress(identity: str, request: Request):
+    c = control(request)
+    meter = c.progress.get(identity)
+    if meter:
+        return meter.snapshot(c)
+    run = c.store.get("run", identity)
+    return run.get("timing", {"status": run["status"], "steps": []})
 
 
 @router.post("/runs/{identity}/cancel")
@@ -276,7 +389,7 @@ class ProviderInput(BaseModel):
     api_key: str | None = Field(default=None, max_length=4096)
 
 
-def save_provider(c, body, identity=None):
+def provider_record(c, body, identity=None):
     base, local = endpoint(body.base_url, body.protocol)
     old = c.store.get("provider", identity) if identity else {}
     if old.get("protocol", "").startswith("native-") or identity in {
@@ -288,6 +401,10 @@ def save_provider(c, body, identity=None):
         )
     identity = identity or uuid.uuid4().hex
     ref = old.get("secret_ref")
+    if ref and body.api_key is None and (
+        base != old.get("base_url") or body.protocol != old.get("protocol")
+    ):
+        raise ValueError("Clear or replace the saved key before changing the endpoint or protocol.")
     if body.api_key is not None:
         if any(ch in body.api_key for ch in "\r\n\x00"):
             raise ValueError("Invalid credential")
@@ -301,6 +418,11 @@ def save_provider(c, body, identity=None):
         "local": local,
         "secret_ref": ref,
     }
+    return value
+
+
+def save_provider(c, body, identity=None):
+    value = provider_record(c, body, identity)
     c.store.put("provider", value)
     return c.store.public_provider(value)
 
@@ -343,8 +465,9 @@ async def probe_provider(identity: str, body: ProbeInput, request: Request):
         if model["provider_id"] != identity:
             raise ValueError("Model belongs to another connection")
         model = {**model, "provider": provider}
-        async with c.engine.model_session(model):
-            pass
+        if identity not in {"nanbeige", MUSE_ID}:
+            async with c.engine.model_session(model):
+                pass
     return await c.engine.probe(provider, model)
 
 
@@ -404,11 +527,11 @@ async def edit_model(identity: str, body: ModelInput, request: Request):
 @router.delete("/models/{identity}")
 async def delete_model(identity: str, request: Request):
     c = control(request)
-    roles = c.store.get("roles", "global")
-    if identity in {*MANAGED_MODELS, "firered", "fish"} or identity in [
-        *roles["bindings"].values(),
-        *roles.get("agents", {}).values(),
-    ]:
+    assignments = [c.store.get("roles", "global"), *c.store.list("workspace_roles")]
+    if identity in {*MANAGED_MODELS, "firered", "fish"} or any(
+        identity in roles.get(group, {}).values()
+        for roles in assignments for group in ("bindings", "agents")
+    ):
         raise ValueError("Built-in or bound models cannot be deleted")
     c.store.remove("model", identity)
     return {"deleted": True}
@@ -440,6 +563,82 @@ async def roles(body: RolesInput, request: Request):
             if "tools" not in profile["capabilities"]:
                 raise ValueError("Agent overrides require tool capability")
     return c.store.put("roles", value)
+
+
+class QuickBinding(BaseModel):
+    workspace_id: str | None = None
+    model_ref: str | None = None
+    connection: ProviderInput | None = None
+    provider_id: str | None = None
+    model_id: str | None = Field(default=None, min_length=1, max_length=300)
+    tools: bool = False
+    voice: str = Field(default="alloy", max_length=200)
+
+
+@router.patch("/bindings/{role}")
+async def quick_binding(role: str, body: QuickBinding, request: Request):
+    c = control(request)
+    if role not in (*ROLES, *AGENTS):
+        raise ValueError("Unknown role or agent")
+    group = "agents" if role in AGENTS else "bindings"
+    if body.workspace_id is not None:
+        c.store.library.get("workspace", body.workspace_id)
+        kind = "workspace_roles"
+        try:
+            value = c.store.get(kind, body.workspace_id)
+        except KeyError:
+            value = {"id": body.workspace_id, "bindings": {}, "agents": {}}
+    else:
+        kind = "roles"
+        value = c.store.get(kind, "global")
+    refs = value.setdefault(group, {})
+    needed = role if role in {"asr", "tts", "vision"} else "text"
+    if body.model_id is None:
+        if body.connection is not None or body.provider_id is not None:
+            raise ValueError("Model ID is required")
+        if body.model_ref:
+            profile = c.store.resolve(needed, override=body.model_ref)
+            if role in AGENTS and "tools" not in profile["capabilities"]:
+                raise ValueError("Agent overrides require tool capability")
+            refs[role] = body.model_ref
+        elif kind == "roles" and role == "main":
+            raise ValueError("Select a main model")
+        else:
+            refs.pop(role, None)
+        return c.store.put(kind, value)
+
+    if body.model_ref or bool(body.connection) == bool(body.provider_id) or not body.model_id.strip():
+        raise ValueError("Specify one connection and a model ID")
+    provider = body.connection.model_dump(exclude={"api_key"}) if body.connection else c.store.get("provider", body.provider_id)
+    if not provider["enabled"] or provider["protocol"] not in {"openai", "anthropic", "gemini"}:
+        raise ValueError("Select an enabled model connection")
+    if needed in {"asr", "tts"} and provider["protocol"] != "openai":
+        raise ValueError("Voice API profiles require an OpenAI-compatible audio endpoint")
+    capabilities = [needed]
+    if needed == "text" and (role in AGENTS or body.tools):
+        capabilities.append("tools")
+    if needed == "vision":
+        capabilities.append("text")
+    # Commit the connection, profile and assignment together. The secret stays in the vault.
+    new_provider = provider_record(c, body.connection) if body.connection else None
+    profile = ModelInput(name=body.model_id.strip()[:100], model_id=body.model_id.strip(),
+                         provider_id=new_provider["id"] if new_provider else body.provider_id,
+                         capabilities=capabilities, voice=body.voice)
+    refs[role] = uuid.uuid4().hex
+    records = [("model", {**profile.model_dump(), "id": refs[role]}), (kind, value)]
+    if new_provider:
+        records.append(("provider", new_provider))
+    try:
+        with c.store.connect() as db:
+            for category, record in records:
+                record["updated"] = datetime.now(UTC).isoformat()
+                db.execute("INSERT OR REPLACE INTO objects VALUES(?,?,?)",
+                           (category, record["id"], json.dumps(record, ensure_ascii=False)))
+    except Exception:
+        if new_provider and new_provider.get("secret_ref") and hasattr(c.store.vault, "path"):
+            c.store.vault.path(new_provider["secret_ref"]).unlink(missing_ok=True)
+        raise
+    return value
 
 
 class MainRoleInput(BaseModel):
@@ -475,17 +674,55 @@ class PreferenceInput(BaseModel):
 async def preferences(identity: str, body: PreferenceInput, request: Request):
     c = control(request)
     allowed = {
-        "tools": {"workspace", "git", "desktop", "commands"},
+        "resources": WORKLOADS | {"game_priority"},
+        "preheat": {"typing", *c.cpu_pools},
+        "routing": {"performance"},
+        "retention": set(MANAGED_MODELS),
+        "tools": {"workspace", "git", "desktop", "commands", "skip_bounded_approval"},
+        "updates": {"automatic"},
         "search": {"enabled", "provider_id", "language", "region", "count"},
-        "voice": {"language", "voice", "speed", "auto_speak"},
+        "voice": {"language", "voice", "speed", "auto_speak", "recognition"},
     }
     if identity not in allowed or set(body.values) - allowed[identity]:
         raise ValueError("Unknown preference")
     value = {**c.store.get("preferences", identity), **body.values}
-    if identity == "tools" and any(
+    if identity == "routing" and value["performance"] not in ("fast", "balanced", "quality"):
+        raise ValueError("Invalid routing preference")
+    if identity == "resources":
+        if any(not isinstance(v, bool) for v in body.values.values()):
+            raise ValueError("Tool switches must be boolean")
+        gate = c.gpu_lock
+        if not hasattr(gate, "configure"):
+            raise HTTPException(409, "Resource status unavailable")
+        saved = c.store.put("preferences", value)
+        gate.configure(saved)
+        for pool in c.cpu_pools.values():
+            if pool and not pool.allowed():
+                await pool.clear()
+        if gate.game_priority and c.local_models.retained:
+            c.local_models.release(c.local_models.retained)
+        if (gate.game_priority or "zonos" in gate.disabled) and c.zonos.owned and not gate.locked():
+            async with gate.claim("service-stop"):
+                await c.zonos.close()
+        return saved
+    if identity == "retention":
+        if any(v not in ("adaptive", "quick", "keep") for v in body.values.values()):
+            raise ValueError("Invalid retention policy")
+        saved = c.store.put("preferences", value)
+        c.local_models.set_retention(saved)
+        return saved
+    if identity in {"tools", "updates", "preheat"} and any(
         not isinstance(value[k], bool) for k in allowed[identity]
     ):
         raise ValueError("Tool switches must be boolean")
+    if identity == "preheat":
+        saved = c.store.put("preferences", value)
+        for key, pool in c.cpu_pools.items():
+            if pool:
+                pool.enabled = saved[key]
+                if not pool.enabled:
+                    await pool.clear()
+        return saved
     if identity == "search":
         if not isinstance(value["enabled"], bool) or not 1 <= int(value["count"]) <= 10:
             raise ValueError("Invalid search configuration")
@@ -493,6 +730,9 @@ async def preferences(identity: str, body: PreferenceInput, request: Request):
             "protocol"
         ] not in {"brave", "tavily", "searxng"}:
             raise ValueError("Select a search connection")
+    if identity == "voice" and (not isinstance(value.get("recognition", "bound"), str)
+                                or value.get("recognition", "bound") not in recognition.MODES):
+        raise ValueError("Invalid recognition mode")
     if identity == "voice" and not 0.25 <= float(value["speed"]) <= 4:
         raise ValueError("Invalid speech speed")
     return c.store.put("preferences", value)
@@ -550,6 +790,7 @@ async def _service_overview(c):
         asyncio.to_thread(installed_versions, settings, git_timeout=1.5),
         zonos_health(),
     )
+    roles = c.store.roles_for(c.store.library.preferences()["workspace_id"])
     result = [
         {
             "id": name,
@@ -558,7 +799,7 @@ async def _service_overview(c):
             "owned": name in c.runtime.instances,
             "path": settings["executables"][name],
             "version": versions.get(name, versions.get("hermes_commit", "unknown")),
-            "model_ref": c.store.get("roles", "global").get("agents", {}).get(name),
+            "model_ref": roles.get("agents", {}).get(name),
         }
         for name in AGENTS
     ]
@@ -587,7 +828,7 @@ async def service(identity: str, body: ServiceInput, request: Request):
     c = control(request)
     idle(c)
     if identity == "zonos3":
-        async with c.gpu_lock:
+        async with slot(c.gpu_lock, "service-stop" if body.action == "stop" else "zonos"):
             if body.action in {"stop", "restart"}:
                 await c.zonos.close()
             if body.action in {"start", "restart"}:
@@ -598,7 +839,7 @@ async def service(identity: str, body: ServiceInput, request: Request):
     if body.action in {"stop", "restart"}:
         await c.runtime.stop(identity)
     if body.action in {"start", "restart"}:
-        roles = c.store.get("roles", "global")
+        roles = c.store.roles_for(c.store.library.preferences()["workspace_id"])
         profile = c.store.resolve(
             {"openclaw": "main", "opencode": "code", "hermes": "reasoning"}[identity],
             roles,
@@ -673,9 +914,28 @@ async def export_configuration(request: Request):
 
 
 class SpeechInput(BaseModel):
+    local_only: bool = False
     text: str = Field(min_length=1, max_length=600)
     workspace_id: str = "default"
     source_run_id: str | None = None
+
+
+@router.get("/voice/history")
+async def recognition_history(request: Request, workspace_id: str = "default"):
+    c = control(request)
+    c.store.library.get("workspace", workspace_id)
+    return [entry for workspace, entry in c.voice_history if workspace == workspace_id]
+
+
+@router.post("/voice/prepare")
+async def prepare_recognition(request: Request, workspace_id: str = "default"):
+    c = control(request)
+    c.store.library.get("workspace", workspace_id)
+    profile, _ = await recognition.route(c, workspace_id, 0)
+    if not recognition.native(profile):
+        return {"status": "disabled"}
+    pool = c.firered_runtime if profile["id"] == "firered" else c.asr_runtime
+    return await prepare_cpu(c, pool)
 
 
 @router.post("/voice/transcribe")
@@ -686,15 +946,21 @@ async def transcribe(request: Request, workspace_id: str = "default"):
         audio.extend(chunk)
         if len(audio) > 2_000_000:
             raise HTTPException(413, "Recording exceeds the limit")
-    request.app.state.voice.validate_audio(bytes(audio))
+    seconds = len(request.app.state.voice.validate_audio(bytes(audio))) / 16000
     c.store.library.get("workspace", workspace_id)
-    profile = c.store.resolve("asr")
-    cloud_guard(profile, False, c.store.policy(workspace_id), audio=True)
     worker = asyncio.current_task()
     c.voice_workers.add(worker)
     try:
-        text = await voice_transcribe(c, request.app.state.voice, profile, bytes(audio))
-        return {"text": text}
+        profile, reason = await recognition.route(c, workspace_id, seconds)
+        cloud_guard(profile, False, c.store.policy(workspace_id), audio=True)
+        if recognition.native(profile):
+            other = c.asr_runtime if profile["id"] == "firered" else c.firered_runtime
+            if other and other.spare:
+                await other.clear()
+        return await recognition.run(
+            c, workspace_id, profile, reason, seconds,
+            lambda: voice_transcribe(c, request.app.state.voice, profile, bytes(audio)),
+        )
     finally:
         c.voice_workers.discard(worker)
 
@@ -703,7 +969,9 @@ async def transcribe(request: Request, workspace_id: str = "default"):
 async def speak(body: SpeechInput, request: Request):
     c = control(request)
     c.store.library.get("workspace", body.workspace_id)
-    profile = c.store.resolve("tts")
+    profile = c.store.resolve("tts", c.store.roles_for(body.workspace_id))
+    if body.local_only and not profile["provider"].get("local"):
+        raise ValueError("Avatar speech needs a local voice.")
     sensitive = False
     if body.source_run_id:
         source = c.store.get("run", body.source_run_id)
@@ -727,57 +995,57 @@ class UpdateInput(BaseModel):
     stop_owned: bool = False
 
 
-async def update_job(c, identity, apply):
+async def update_job(c, identity, apply, automatic=False):
+    value = {"id": identity, "status": "running", "apply": apply, "tools": {}, "automatic": automatic}
+
+    def publish():
+        value["updated"] = c.store.put("update", value)["updated"]
+        c.emit("update", **value)
+
     try:
-        path = ROOT / "12_Logs/Workbench/updates.json"
-        previous = path.stat().st_mtime_ns if path.exists() else None
-        c.store.put("update", {"id": identity, "status": "running", "apply": apply})
-        c.emit("update", id=identity, status="running", apply=apply)
+        publish()
         process = await asyncio.create_subprocess_exec(
-            str(router_python()),
-            str(APP / "update_tools.py"),
+            str(router_python()), str(APP / "update_tools.py"), "--events",
             *(["--apply"] if apply else []),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        await process.communicate()
-        result = (
-            json.loads(path.read_text(encoding="utf-8-sig"))
-            if process.returncode != 2
-            and path.exists()
-            and path.stat().st_mtime_ns != previous
-            else {}
-        )
-        value = {
-            "id": identity,
-            "status": "completed"
-            if process.returncode == 0
-            else "deferred"
-            if process.returncode == 2
-            else "failed",
-            "apply": apply,
-            "result": result,
-        }
-        if process.returncode == 2:
-            value["error"] = (
-                "Another update/check is already running; nothing was repeated"
-            )
-        c.store.put("update", value)
-        c.emit("update", **value)
-    except Exception as error:  # noqa: BLE001 -- background maintenance must always publish a terminal result.
-        c.store.put(
-            "update",
-            {"id": identity, "status": "failed", "error": type(error).__name__},
-        )
-        c.emit("update", id=identity, status="failed")
+        report = {}
+        async for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(event, dict) or not isinstance(event.get("data"), dict):
+                continue
+            if event.get("kind") == "progress":
+                value["tools"] = event["data"]
+                publish()
+            elif event.get("kind") == "result":
+                report = event["data"]
+        code = await process.wait()
+        value["result"] = report
+        if code == 2:
+            value.update(status="deferred", error="Another update/check is already running; nothing was repeated")
+        elif code or not report or report.get("failed"):
+            value.update(status="failed", error="Update command failed; inspect the update log")
+        else:
+            value["status"] = "deferred" if report.get("deferred") else "completed"
+        publish()
+    except Exception as error:  # noqa: BLE001 -- never leave a failed worker displayed as running.
+        value.update(status="failed", error=type(error).__name__)
+        publish()
     finally:
         c.maintenance = False
 
 
-async def begin_update(c, apply=False, stop_owned=False):
-    idle(c)
-    c.maintenance = True
+async def begin_update(c, apply=False, stop_owned=False, *, automatic=False):
+    if c.shutdown_handle or c.maintenance or (c.update_worker and not c.update_worker.done()):
+        raise HTTPException(409, "Another update/check is already running; nothing was repeated")
+    if apply or automatic:
+        idle(c)
+    # Only installation takes the maintenance gate. A version lookup never disables chat.
+    c.maintenance = apply
     try:
         if apply and c.runtime.instances:
             if not stop_owned:
@@ -787,13 +1055,34 @@ async def begin_update(c, apply=False, stop_owned=False):
             await c.runtime.close()
         identity = uuid.uuid4().hex
         c.store.put("update", {"id": identity, "status": "queued", "apply": apply})
-        worker = asyncio.create_task(update_job(c, identity, apply))
-        c.voice_workers.add(worker)
-        worker.add_done_callback(c.voice_workers.discard)
+        c.update_worker = asyncio.create_task(update_job(c, identity, apply, automatic))
         return {"id": identity, "status": "queued"}
     except BaseException:
         c.maintenance = False
         raise
+
+
+async def check_if_due(c):
+    if not c.store.get("preferences", "updates").get("automatic"):
+        return
+    previous = c.store.latest_update()
+    if previous and previous.get("updated"):
+        then = datetime.fromisoformat(previous["updated"])
+        interval = timedelta(hours=24 if previous["status"] == "completed" else 1)
+        if timedelta(0) <= datetime.now(UTC) - then < interval:
+            return
+    return await begin_update(c, automatic=True)
+
+
+async def automatic_updates(c):
+    await asyncio.sleep(15)
+    while not c.shutdown_handle:
+        try:
+            await check_if_due(c)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+        await asyncio.sleep(900)
 
 
 @router.post("/updates/check", status_code=202)
@@ -811,6 +1100,14 @@ async def updates(request: Request):
     return [
         localize_update(item) for item in control(request).store.list("update")[-20:]
     ]
+
+
+@router.get("/updates/targets")
+async def update_targets():
+    from .update_targets import LAYOUT, target
+
+    executable = load_settings()["executables"]
+    return [target(name, executable) for name in LAYOUT]
 
 
 def agent_identity(request):

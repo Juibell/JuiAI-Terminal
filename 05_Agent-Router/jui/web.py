@@ -10,18 +10,23 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import plugins
+from .avatar import router as avatar_router
 from .config import load_settings
 from .control import Control
+from .control_api import automatic_updates
 from .control_api import internal as control_internal
 from .control_api import router as control_router
 from .control_debug import router as debug_router
+from .control_resources import dedicated_mib
 from .control_voice_processing import router as voice_processing_router
+from .gpu_scheduler import GpuScheduler
+from .haru_control import router as haru_router
+from .language import active_language, negotiate_language, translate
 from .local_studio import router as studio_router
 from .system_captions import router as captions_router
-from .language import active_language, negotiate_language, translate
 from .voice import Voice
 
-gpu_lock = asyncio.Lock()
+gpu_lock = GpuScheduler()
 
 
 @asynccontextmanager
@@ -29,11 +34,20 @@ async def lifespan(app):
     app.state.voice = Voice(gpu_lock)
     app.state.speech = set()
     app.state.control = Control(gpu_lock)
+    gpu_lock.release_idle = app.state.control.zonos.close
+    gpu_lock.measure_workers = dedicated_mib
+    gpu_lock.resident = app.state.control.local_models.resident
     app.state.voice.prepare_native_voice = app.state.control.zonos.close
-    yield
+    app.state.voice.firered_runtime = app.state.control.firered_runtime
+    scheduler = asyncio.create_task(automatic_updates(app.state.control))
     try:
-        await app.state.control.close()
-        await asyncio.gather(*app.state.speech, return_exceptions=True)
+        try:
+            yield
+        finally:
+            scheduler.cancel()
+            await asyncio.gather(scheduler, return_exceptions=True)
+            await app.state.control.close()
+            await asyncio.gather(*app.state.speech, return_exceptions=True)
     finally:
         handle = app.state.control.shutdown_handle
         if handle is not None:
@@ -159,7 +173,8 @@ async def local_boundary(request, call_next):
     if center and center.shutdown_handle is not None:
         return JSONResponse({"error": {"code": "stopping", "message": translate("The controller is stopping.")}}, status_code=503)
     tracked = center is not None and path.startswith(("/api/", "/internal/")) and path not in {
-        "/api/health", "/api/v1/state", "/api/v1/events", "/api/v1/shutdown", "/api/v1/shutdown/status"
+        "/api/health", "/api/v1/state", "/api/v1/events", "/api/v1/resources", "/api/v1/resources/catalog",
+        "/api/v1/shutdown", "/api/v1/shutdown/status"
     }
     if tracked:
         center.active_requests += 1
@@ -269,6 +284,7 @@ async def select_workspace(identity: str, request: Request):
 @app.delete("/api/workspaces/{identity}")
 async def remove_workspace(identity: str, request: Request):
     library(request).delete("workspace", identity)
+    request.app.state.control.store.remove("workspace_roles", identity)
     return {"removed": True}
 
 
@@ -320,4 +336,6 @@ app.include_router(debug_router)
 app.include_router(voice_processing_router)
 app.include_router(studio_router)
 app.include_router(captions_router)
+app.include_router(haru_router)
+app.include_router(avatar_router)
 app.include_router(control_internal)

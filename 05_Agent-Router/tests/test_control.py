@@ -96,7 +96,7 @@ def test_shutdown_requires_last_desktop_lease_and_closes_admission(client, cente
 
     from jui.work_gate import work_handle
 
-    server = SimpleNamespace(should_exit=False)
+    server = SimpleNamespace(should_exit=False, config=SimpleNamespace(timeout_graceful_shutdown=None))
     monkeypatch.setattr(app.state, "server", server, raising=False)
     def lease():
         return work_handle(center.store.directory)
@@ -108,9 +108,11 @@ def test_shutdown_requires_last_desktop_lease_and_closes_admission(client, cente
         assert client.post("/api/v1/shutdown").status_code == 409
     assert client.get("/api/v1/shutdown/status").json() == {"guard_version": 1, "idle": True}
     assert not server.should_exit
+    assert server.config.timeout_graceful_shutdown is None
     assert client.post("/api/v1/shutdown").json()["stopping"]
     try:
         assert server.should_exit
+        assert server.config.timeout_graceful_shutdown == 5
         assert client.post("/api/v1/conversations", json={}).status_code == 503
         import pywintypes
         with pytest.raises(pywintypes.error):
@@ -137,6 +139,28 @@ def test_dpapi_roundtrip_no_plaintext(tmp_path):
     assert b"not-a-real-api-key" not in vault.path("test").read_bytes()
     with pytest.raises(ValueError):
         vault.get("../private")
+
+
+def test_openai_key_rotation_keeps_destination_and_bindings(center, client):
+    url = "/api/v1/providers"
+    body = {"name": "OpenAI", "protocol": "openai", "base_url": "https://api.openai.com/v1"}
+    roles = center.store.get("roles", "global")
+    old_key = "first-credential-for-tests"
+    new_key = "second-credential-for-tests"
+    created = client.post(url, json={**body, "api_key": old_key}).json()
+    url += "/" + created["id"]
+    previous = center.store.get("provider", created["id"])
+    for change in ({"base_url": "https://example.com/v1"}, {"protocol": "anthropic"}):
+        assert client.put(url, json={**body, **change}).is_error
+    saved = client.put(url, json={**body, "api_key": new_key})
+    assert saved.json()["has_key"] and saved.json()["id"] == created["id"]
+    assert center.store.key(previous) == old_key
+    assert center.store.key(center.store.get("provider", created["id"])) == new_key
+    assert center.store.get("roles", "global") == roles
+    exported = client.get("/api/v1/configuration/export")
+    assert exported.status_code == 200
+    for key in (old_key, new_key):
+        assert key not in saved.text + exported.text + client.get("/api/v1/state").text
 
 
 def test_provider_secret_never_in_database_or_public_state(center, client):
@@ -219,6 +243,62 @@ def test_role_capabilities_and_builtin_preservation(center, client):
     assert response.status_code == 400
     assert client.delete("/api/v1/models/bonsai").status_code == 400
     assert center.store.resolve("main")["model_id"] == "jui-bonsai2"
+
+
+def test_workspace_quick_model_binding_and_secret_isolation(center, client):
+    original = center.store.get("roles", "global")
+    change = {
+        "workspace_id": "default", "model_id": "work-code", "tools": True,
+        "connection": {"name": "API", "protocol": "openai",
+                       "base_url": "https://example.org/v1", "api_key": "fake-test-only"},
+    }
+    path = "/api/v1/bindings/main"
+    result = client.patch(path, json=change)
+    assert result.status_code == 200
+    model = result.json()["bindings"]["main"]
+    role = center.store.roles_for("default")
+    profile = center.store.resolve("main", role)
+    assert profile["model_id"] == "work-code"
+    assert center.store.key(profile["provider"]) == "fake-test-only"
+    assert "fake-test-only" not in client.get("/api/v1/state").text
+    assert "fake-test-only" not in client.get("/api/v1/configuration/export").text
+    assert center.store.get("roles", "global") == original
+    assert center.store.roles_for("other") == original
+    assert client.delete("/api/v1/models/" + model).status_code == 400
+    assert client.patch("/api/v1/bindings/hermes", json={"model_ref": model, "workspace_id":"default"}).is_success
+    assert client.patch(path, json={"workspace_id":"default"}).is_success
+    assert center.store.roles_for("default")["bindings"] == original["bindings"]
+    assert center.store.roles_for("default")["agents"]["hermes"] == model
+    assert client.patch(path, json={}).status_code == 400
+    assert client.patch("/api/v1/bindings/tts", json={"workspace_id":"default", "model_ref":model}).status_code == 400
+    assert client.patch("/api/v1/bindings/asr", json={"workspace_id":"default", "provider_id":profile["provider_id"], "model_id":"speech"}).is_success
+    assert center.store.resolve("asr", center.store.roles_for("default"))["model_id"] == "speech"
+
+
+def test_automatic_checks_never_install_or_take_maintenance_gate(center, monkeypatch):
+    from jui import control_api
+    from fastapi import HTTPException
+    calls = []
+    async def job(c, identity, apply, automatic):
+        calls.append((apply, automatic))
+        c.store.put("update", {"id":identity, "status":"completed", "automatic":automatic})
+    monkeypatch.setattr(control_api, "update_job", job)
+    async def run():
+        center.store.put("preferences", {"id":"updates","automatic":False})
+        assert await control_api.check_if_due(center) is None
+        center.store.put("preferences", {"id":"updates","automatic":True})
+        center.workers["busy"] = object()
+        with pytest.raises(HTTPException):
+            await control_api.check_if_due(center)
+        center.workers.clear()
+        assert await control_api.check_if_due(center)
+        assert not center.maintenance
+        with pytest.raises(HTTPException):
+            await control_api.begin_update(center, True)
+        await center.update_worker
+        assert await control_api.check_if_due(center) is None
+        assert calls == [(False, True)]
+    asyncio.run(run())
 
 
 def test_atomic_batch_delete_refuses_active_conversation(center, client):
@@ -325,6 +405,114 @@ def test_write_requires_single_use_approval_and_exact_diff(center):
             center.broker.decide(identity, True)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("agent", ["openclaw", "hermes", "opencode"])
+def test_bounded_policy_is_enforced_for_each_agent(center, agent):
+    async def run():
+        stage(center, asyncio.current_task())
+        run = center.store.get("run", "test-run")
+        run["profiles"][agent] = run["profiles"]["openclaw"]
+        center.store.put("run", run)
+        center.active_stage["agent"] = agent
+        prefs = center.store.get("preferences", "tools")
+        assert prefs["skip_bounded_approval"] is True
+        result = await asyncio.wait_for(center.broker.call(agent, "workspace_capacity", {}), 3)
+        assert 0 <= result["free_bytes"] <= result["total_bytes"]
+        record, = center.store.list("approval")
+        assert (record["agent"], record["decision"], record["status"]) == (agent, "allowlist", "executed")
+        with pytest.raises(ValueError, match="no arguments"):
+            await center.broker.call(agent, "open_project_folder", {"path": "../"})
+        for action in ["windows_image_check", "open_google", "inspect_browser"]:
+            worker = asyncio.create_task(center.broker.call(agent, action, {}))
+            key = await pending(center)
+            assert "decision" not in center.store.get("approval", key)
+            center.broker.decide(key, False)
+            with pytest.raises(ValueError, match="not approved"):
+                await worker
+        center.store.put("preferences", {**prefs, "skip_bounded_approval": False})
+        worker = asyncio.create_task(center.broker.call(agent, "workspace_capacity", {}))
+        key = await pending(center)
+        center.broker.decide(key, True)
+        assert (await worker)["success"]
+        center.store.put("preferences", {**prefs, "workspace": False})
+        with pytest.raises(ValueError, match="disabled"):
+            await center.broker.call(agent, "workspace_capacity", {})
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows security descriptor")
+def test_agent_acl_reused_only_on_exact_match(tmp_path, monkeypatch):
+    import win32security as sec
+    from jui.credentials import private_directory
+    target = private_directory(tmp_path / "private")
+    write = sec.SetNamedSecurityInfo
+    calls = []
+    def observed(*args):
+        calls.append(1)
+        return write(*args)
+    monkeypatch.setattr(sec, "SetNamedSecurityInfo", observed)
+    private_directory(target, reuse_matching_acl=True)
+    assert not calls
+    # Remove one required grant from this temporary test directory.
+    dacl = sec.GetNamedSecurityInfo(str(target), sec.SE_FILE_OBJECT, sec.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
+    dacl.DeleteAce(1)
+    write(str(target), sec.SE_FILE_OBJECT, sec.DACL_SECURITY_INFORMATION | sec.PROTECTED_DACL_SECURITY_INFORMATION, None, None, dacl, None)
+    private_directory(target, reuse_matching_acl=True)
+    private_directory(target, reuse_matching_acl=True)
+    assert calls == [1]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows elevation")
+def test_admin_check_cancel_does_not_run_or_retry(monkeypatch):
+    import pywintypes
+    from win32com.shell import shell
+    from jui.control_tools import windows_image_check
+    calls = []
+    def decline(**kwargs):
+        calls.append(kwargs)
+        raise pywintypes.error(1223, "ShellExecuteEx", "Cancelled")
+    monkeypatch.setattr(shell, "ShellExecuteEx", decline)
+    assert windows_image_check() == {"success": False, "status": "cancelled_by_user"}
+    request, = calls
+    import win32api
+    from pathlib import Path
+    assert Path(request["lpFile"]) == Path(win32api.GetSystemDirectory()) / "Dism.exe"
+    assert request["lpVerb"] == "runas"
+    assert request["lpParameters"] == "/Online /Cleanup-Image /CheckHealth"
+
+
+def test_bounded_setting_persists_and_rejects_strings(center, client):
+    path = "/api/v1/preferences/tools"
+    assert client.put(path, json={"values": {"skip_bounded_approval": "true"}}).status_code == 400
+    assert client.put(path, json={"values": {"skip_bounded_approval": False}}).is_success
+    Control(asyncio.Lock(), center.store)
+    assert center.store.get("preferences", "tools")["skip_bounded_approval"] is False
+
+
+def test_ddgs_fallback_only_for_registered_public_stack(center, monkeypatch):
+    import httpx
+    from jui import control_models
+    client_type = httpx.AsyncClient
+    calls = []
+    def handler(request):
+        calls.append(request.url.port)
+        if request.url.port != 4479:
+            raise httpx.ConnectError("Offline", request=request)
+        assert request.url.path == "/search/text" and "Authorization" not in request.headers
+        return httpx.Response(200, json={"results": [{"title": "Docs", "href": "https://example.org", "body": "Summary"}]})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_type(transport=httpx.MockTransport(handler), **kw))
+    for name, local in [("jui-search-web", False), ("jui-search-offline", True)]:
+        center.store.put("provider", {"id": name, "name": name, "base_url": "http://127.0.0.1:18082",
+                                     "local": local, "protocol": "searxng", "enabled": True})
+        search = control_models.search(center.store, "example", {"enabled": True, "provider_id": name})
+        if local:
+            with pytest.raises(httpx.ConnectError):
+                asyncio.run(search)
+        else:
+            result, = asyncio.run(search)
+            assert result == {"title": "Docs", "url": "https://example.org", "summary": "Summary"}
+    assert calls == [18082, 4479, 18082]
 
 
 @pytest.mark.parametrize(
@@ -469,7 +657,7 @@ def test_qwen_backfill_and_main_role_patch_preserve_existing_roles(center, clien
     assert response.json()["bindings"]["decision"] == "bonsai"
     assert response.json()["agents"] == {"hermes": "bonsai"}
     selected = center.store.resolve("main")
-    assert selected["id"] == "qwen38" and selected["model_id"] == "jui-qwen38-27b"
+    assert selected["id"] == "qwen38" and selected["model_id"] == "jui-qwen4-35b-a3b"
     assert selected["max_tokens"] < selected["context"] == 4096
     assert selected["capabilities"] == ["text", "tools"]
     assert (
@@ -492,6 +680,71 @@ def test_qwen_upgrade_upgrades_stock_text_only_profile_and_keeps_customizations(
     assert center.store.resolve("main")["id"] == "bonsai"
 
 
+def test_qwen4_replaces_existing_weights_without_resetting_bindings_or_limits(center):
+    store = center.store
+    old = {**store.get("model", "qwen38"), "model_id": "jui-qwen38-27b",
+           "name": "Qwen3.8-27B Heretic ARA i1-IQ3_M", "temperature": 0.25}
+    store.put("model", old)
+    store.put("provider", {**store.get("provider", "qwen38"), "name": "Qwen3.8 / llama.cpp"})
+    roles = store.get("roles", "global")
+    roles["bindings"]["code"] = "qwen38"
+    store.put("roles", roles)
+    store.seed_qwen()
+    store.seed_qwen()
+    new = store.resolve("code")
+    assert new["model_id"] == "jui-qwen4-35b-a3b"
+    assert new["temperature"] == 0.25
+    assert new["provider"]["name"] == "Qwen4 / llama.cpp"
+    assert store.resolve("main")["id"] == "bonsai"
+
+
+def test_muse_preset_is_local_and_does_not_change_roles(center):
+    from jui.control_local_models import managed_model
+
+    store = center.store
+    before = store.get("roles", "global")
+    store.seed_muse()
+    model = store.get("model", "muse15")
+    provider = store.get("provider", "muse15")
+    assert provider["local"] and provider["base_url"] == "http://127.0.0.1:8087/v1"
+    assert model["context"] == 8192 and "vision" in model["capabilities"]
+    assert managed_model({**model, "provider": provider}) == "muse15"
+    assert managed_model({**model, "provider": {**provider, "base_url": "http://localhost:1234"}}) is None
+    store.put("model", {**model, "temperature": 0.6})
+    store.seed_muse()
+    assert store.get("model", "muse15")["temperature"] == 0.6
+    assert store.get("roles", "global") == before
+
+
+def test_muse_probe_does_not_start_gpu_and_generation_uses_xhigh(center, monkeypatch):
+    from jui import control_local_models
+
+    center.store.seed_muse()
+    profile = center.store.resolve("vision", override="muse15")
+    provider = profile["provider"]
+    calls = []
+
+    async def prepare(p):
+        assert center.gpu_lock.locked()
+        calls.append(p["id"])
+
+    async def completion(**kwargs):
+        assert center.gpu_lock.locked()
+        assert kwargs["temperature"] == 1.0
+        assert kwargs["extra_body"]["chat_template_kwargs"] == {"reasoning_effort": "xhigh"}
+        assert kwargs["num_retries"] == 0
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OK"))])
+
+    monkeypatch.setattr(control_local_models, "muse_ready", lambda: True)
+    monkeypatch.setattr(center, "ensure_model", prepare)
+    monkeypatch.setattr(center.store, "key", lambda _: "test")
+    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(acompletion=completion))
+    assert asyncio.run(center.engine.probe(provider))["connected"]
+    assert not calls
+    assert asyncio.run(center.engine.probe(provider, profile))["generation"] == "OK"
+    assert calls == ["muse15"]
+
+
 def test_qwen_normal_chat_prepares_and_generates_under_one_gpu_lock(
     center, monkeypatch
 ):
@@ -506,7 +759,7 @@ def test_qwen_normal_chat_prepares_and_generates_under_one_gpu_lock(
 
     async def completion(profile, messages, *, stream):
         assert center.gpu_lock.locked()
-        assert profile["model_id"] == "jui-qwen38-27b" and stream
+        assert profile["model_id"] == "jui-qwen4-35b-a3b" and stream
         assert messages[-1]["content"] == "Hello"
 
         async def deltas():
@@ -799,8 +1052,14 @@ def test_busy_updater_does_not_reuse_an_old_report(center, monkeypatch, tmp_path
     class BusyProcess:
         returncode = 2
 
-        async def communicate(self):
-            return b"already running", b""
+        @property
+        def stdout(self):
+            async def output():
+                yield b"already running\n"
+            return output()
+
+        async def wait(self):
+            return self.returncode
 
     async def process(*_args, **_kwargs):
         return BusyProcess()
@@ -810,6 +1069,36 @@ def test_busy_updater_does_not_reuse_an_old_report(center, monkeypatch, tmp_path
     result = center.store.get("update", "busy-update")
     assert result["status"] == "deferred"
     assert result["result"] == {}
+
+
+def test_update_progress_is_visible_before_process_exit(center, monkeypatch):
+    from jui import control_api
+
+    async def run():
+        waiting, finish = asyncio.Event(), asyncio.Event()
+        row = {"openclaw": {"phase": "Installing in original directory", "root": "D:/existing"}}
+        async def stream():
+            yield json.dumps({"kind": "progress", "data": row}).encode()
+            waiting.set()
+            await finish.wait()
+            yield json.dumps({"kind": "result", "data": {"updated": ["openclaw"]}}).encode()
+
+        class Worker:
+            stdout = stream()
+            async def wait(self):
+                return 0
+        async def spawn(*args, **kwargs):
+            assert "--events" in args and "--apply" in args
+            return Worker()
+        monkeypatch.setattr(control_api.asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(control_api.update_job(center, "live", True))
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert center.store.get("update", "live")["tools"] == row
+        assert any(e["data"].get("tools") == row for e in center.store.events(0))
+        finish.set()
+        await task
+        assert center.store.get("update", "live")["status"] == "completed"
+    asyncio.run(run())
 
 
 def test_workspace_data_cannot_leak_through_agent_handoff(center, monkeypatch):

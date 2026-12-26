@@ -1,6 +1,7 @@
 """Explicit provider transports; no ambient credentials, retries, or cloud fallback."""
 
 import asyncio
+import importlib
 import ipaddress
 import os
 from contextlib import asynccontextmanager
@@ -8,9 +9,12 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from contextvars import ContextVar
 from . import retrieval
+from .studio_models import nanbeige, ALIAS
+from .gpu_scheduler import slot
 from .config import load_settings
-from .control_local_models import QWEN_CONTEXT, QWEN_ID, managed_model
+from .control_local_models import MUSE_CONTEXT, MUSE_ID, QWEN_CONTEXT, QWEN_ID, managed_model
 
 os.environ.update(
     LITELLM_LOCAL_MODEL_COST_MAP="True",
@@ -60,48 +64,97 @@ def cloud_guard(profile, sensitive, policy, audio=False):
         )
 
 
+def fits_context(profile, messages):
+    # A conservative bound avoids silently dropping user messages or tool evidence.
+    size = 0
+    for message in messages:
+        content = message.get("content", "")
+        if isinstance(content, list):
+            size += sum(
+                2048
+                if item.get("type") == "image_url"
+                else len(str(item.get("text", "")))
+                for item in content
+            )
+        else:
+            size += len(str(content))
+    context = profile.get("context", 8192)
+    identity = managed_model(profile)
+    if identity == QWEN_ID:
+        context = min(context, QWEN_CONTEXT)
+    elif identity == MUSE_ID:
+        context = min(context, MUSE_CONTEXT)
+    return size + profile.get("max_tokens", 3072) <= context
+
+
+def require_context(profile, messages):
+    if not fits_context(profile, messages):
+        raise ValueError(
+            "Conversation exceeds this model's context; start a new conversation or choose a larger context"
+        )
+
+
 class ModelEngine:
-    def __init__(self, store, gpu_lock, prepare_model=None):
+    def __init__(self, store, gpu_lock, prepare_model=None, model_used=None):
         self.store, self.gpu_lock = store, gpu_lock
         self.prepare_model = prepare_model
+        self.model_used = model_used
+        self._transport = None
+        self.local_endpoint = ContextVar("temporary_model_endpoint", default=None)
+
+    async def load_transport(self):
+        if self._transport is None:
+            self._transport = await asyncio.to_thread(importlib.import_module, "litellm")
+        return self._transport
+
+    async def prepare_local(self, prepare):
+        # Overlap the initial SDK import with process readiness. A failed import
+        # must not release the GPU slot while the launcher is still running.
+        if self._transport is not None:
+            return await prepare
+        launched, transport = await asyncio.gather(prepare, self.load_transport(), return_exceptions=True)
+        for result in (launched, transport):
+            if isinstance(result, BaseException):
+                raise result
+        return launched
 
     @asynccontextmanager
     async def model_session(self, profile):
         if profile["provider"].get("local"):
-            async with self.gpu_lock:
-                if self.prepare_model:
-                    await self.prepare_model(profile)
-                yield
+            native = profile["provider"].get("id") == "nanbeige"
+            key = "nanbeige" if native else managed_model(profile) or "local"
+            async with slot(self.gpu_lock, key):
+                if native:
+                    if profile["model_id"] != ALIAS:
+                        raise ValueError("The Nanbeige connection requires its built-in model")
+                    from .control_local_models import wait_for_model_sleep
+                    await wait_for_model_sleep()
+                    async with nanbeige() as endpoint:
+                        token = self.local_endpoint.set(endpoint)
+                        try:
+                            yield
+                        finally:
+                            self.local_endpoint.reset(token)
+                else:
+                    if self.prepare_model:
+                        if key == "local":
+                            await self.prepare_model(profile)
+                        else:
+                            await self.prepare_local(self.prepare_model(profile))
+                    yield
+                    if self.model_used:
+                        self.model_used(key)
         else:
             yield
 
     async def completion(self, profile, messages, stream=None, tools=None, **extra):
-        import litellm
+        litellm = await self.load_transport()
 
         provider = profile["provider"]
         if provider["protocol"] not in {"openai", "anthropic", "gemini"}:
             raise ValueError("This connection does not provide text completions")
-        # A conservative bound avoids silently dropping user messages or tool evidence.
-        size = 0
-        for message in messages:
-            content = message.get("content", "")
-            if isinstance(content, list):
-                size += sum(
-                    2048
-                    if item.get("type") == "image_url"
-                    else len(str(item.get("text", "")))
-                    for item in content
-                )
-            else:
-                size += len(str(content))
-        context = profile.get("context", 8192)
         identity = managed_model(profile)
-        if identity == QWEN_ID:
-            context = min(context, QWEN_CONTEXT)
-        if size + profile.get("max_tokens", 3072) > context:
-            raise ValueError(
-                "Conversation exceeds this model's context; start a new conversation or choose a larger context"
-            )
+        require_context(profile, messages)
         arguments = {
             "model": provider["protocol"] + "/" + profile["model_id"],
             "api_base": provider["base_url"],
@@ -113,11 +166,19 @@ class ModelEngine:
             "stream": profile.get("stream", False) if stream is None else stream,
             "num_retries": 0,
         }
+        if provider.get("id") == "nanbeige":
+            arguments["api_base"], arguments["api_key"] = self.local_endpoint.get()
+            arguments["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         if tools:
             if "tools" not in profile.get("capabilities", []):
                 raise ValueError("Model is not configured for tool calling")
             arguments["tools"] = tools
-        if identity:
+        if identity == MUSE_ID:
+            arguments["extra_body"] = {
+                "chat_template_kwargs": {"reasoning_effort": "xhigh"},
+                "top_k": 64, "top_p": 0.95,
+            }
+        elif identity:
             arguments["extra_body"] = {
                 "chat_template_kwargs": {"enable_thinking": False}
             }
@@ -140,6 +201,9 @@ class ModelEngine:
             ) from None
 
     async def text(self, profile, messages, on_delta=None, response_format=None):
+        # Reject oversized turns before waiting on the GPU or starting a local server.
+        require_context(profile, messages)
+
         async def perform():
             response = await self.completion(
                 profile,
@@ -166,6 +230,8 @@ class ModelEngine:
 
         async with self.model_session(profile):
             try:
+                # The request timeout starts after both transport and runtime are ready.
+                await self.load_transport()
                 async with asyncio.timeout(profile.get("timeout", 240)):
                     return await perform()
             except asyncio.CancelledError:
@@ -180,6 +246,24 @@ class ModelEngine:
                 ) from None
 
     async def probe(self, provider, generate_model=None):
+        if provider.get("id") == MUSE_ID:
+            from .control_local_models import MUSE_ALIAS, muse_ready
+
+            # The server is normally asleep or stopped. Only a generation test
+            # should request the exclusive GPU slot and wake the model.
+            ready = muse_ready()
+            result = {"connected": ready, "models": [MUSE_ALIAS] if ready else []}
+            if generate_model and ready:
+                answer = await self.text(generate_model, [{"role": "user", "content": "Reply with OK only."}])
+                result["generation"] = answer[:100]
+            return result
+        if provider.get("id") == "nanbeige":
+            from .studio_models import NAN, SERVER
+            result = {"connected": NAN.is_file() and SERVER.is_file(), "models": [ALIAS]}
+            if generate_model:
+                answer = await self.text(generate_model, [{"role":"user","content":"Reply with OK only."}])
+                result["generation"] = answer[:100]
+            return result
         key = self.store.key(provider)
         headers = {"Authorization": "Bearer " + key} if key else {}
         protocol, base = provider["protocol"], provider["base_url"]
@@ -222,6 +306,7 @@ async def search(store, query, configuration):
     protocol, base = provider["protocol"], provider["base_url"]
     key = store.key(provider)
     count = max(1, min(int(configuration.get("count", 5)), 10))
+    ddgs = False
     async with httpx.AsyncClient(
         timeout=20, trust_env=False, follow_redirects=False
     ) as client:
@@ -247,15 +332,20 @@ async def search(store, query, configuration):
                 },
             )
         elif protocol == "searxng":
-            response = await client.get(
-                base + "/search",
-                params={
-                    "q": query,
-                    "format": "json",
-                    "language": configuration.get("language", "auto"),
-                    "safesearch": 1,
-                },
-            )
+            try:
+                response = await client.get(
+                    base + "/search",
+                    params={"q": query, "format": "json", "language": configuration.get("language", "auto"), "safesearch": 1},
+                )
+            except httpx.ConnectError:
+                # Only the registered public stack has this keyless local alternative.
+                if (provider["id"] != "jui-search-web" or provider.get("local") is not False
+                        or base != "http://127.0.0.1:18082" or len(query) > 500):
+                    raise
+                response = await client.get("http://127.0.0.1:4479/search/text", timeout=8,
+                    params={"query": query, "max_results": count,
+                            "region": configuration.get("region", "us") + "-" + configuration.get("language", "en")})
+                ddgs = True
         else:
             raise ValueError("Not a search connection")
         response.raise_for_status()
@@ -265,6 +355,9 @@ async def search(store, query, configuration):
         if protocol == "brave"
         else body.get("results", [])
     )
+    if ddgs:
+        rows = [{"title": row.get("title", ""), "url": row.get("href", row.get("url", "")),
+                 "content": row.get("body", "")} for row in rows]
     candidates = [
         {
             "title": str(row.get("title", ""))[:300],

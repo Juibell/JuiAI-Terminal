@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import json
 import shutil
@@ -10,11 +11,19 @@ import wave
 from pathlib import Path
 
 import httpx
-import soundfile as sf
 
-from .asr_worker import samples_from_wav
 from .config import APP, ROOT, child_environment, load_settings
 from .control_local_models import wait_for_model_sleep
+from .gpu_scheduler import slot, speech_result, track_worker
+
+
+def _pcm_wav(content):
+    import soundfile as sf
+
+    audio, rate = sf.read(io.BytesIO(content), dtype="float32")
+    output = io.BytesIO()
+    sf.write(output, audio, rate, format="WAV", subtype="PCM_16")
+    return output.getvalue()
 
 
 class Voice:
@@ -23,8 +32,11 @@ class Voice:
         self.lock = gpu_lock
         self.asr_lock = asyncio.Lock()
         self.prepare_native_voice = None
+        self.firered_runtime = None
 
     def validate_audio(self, audio):
+        from .asr_worker import samples_from_wav
+
         try:
             return samples_from_wav(audio, self.settings["max_seconds"])
         except (wave.Error, EOFError):
@@ -32,10 +44,16 @@ class Voice:
 
     async def recognize(self, audio):
         self.validate_audio(audio)
-        async with self.asr_lock, self.lock:
+        async with self.asr_lock, slot(self.lock, "firered", realtime=True):
             if self.prepare_native_voice:
                 await self.prepare_native_voice()
             await self.wait_for_model_sleep()
+            if self.firered_runtime and self.firered_runtime.spare:
+                async with asyncio.timeout(self.settings["asr"].get("timeout_sec", 120)):
+                    result = await self.firered_runtime.run(
+                        {"tool": "firered", "wav": base64.b64encode(audio).decode("ascii")}, None
+                    )
+                return speech_result(json.loads(result))
             return await self.run_asr_worker(audio)
 
     async def run_asr_worker(self, audio):
@@ -67,6 +85,7 @@ class Voice:
             env=env,
         )
         try:
+            track_worker(getattr(worker, "pid", None))
             output, errors = await asyncio.wait_for(
                 worker.communicate(audio), config.get("timeout_sec", 120)
             )
@@ -79,7 +98,7 @@ class Voice:
                     "ASR worker failed; see 12_Logs/Workbench/asr.stderr.log"
                 )
             try:
-                result = json.loads(output)["text"]
+                result = speech_result(json.loads(output))
                 if not isinstance(result, str):
                     raise TypeError("ASR text is not a string")
             except (ValueError, KeyError, TypeError) as error:
@@ -158,7 +177,7 @@ class Voice:
     async def synthesize(self, text):
         config = self.settings["tts"]
         identity = "jui_" + uuid.uuid4().hex
-        async with self.lock:
+        async with slot(self.lock, "fish", realtime=True):
             if self.prepare_native_voice:
                 await self.prepare_native_voice()
             # The LLM and Fish share a 16 GB GPU. /props does not wake the LLM.
@@ -213,9 +232,6 @@ class Voice:
                         },
                     )
                     response.raise_for_status()
-                    audio, rate = sf.read(io.BytesIO(response.content), dtype="float32")
-                    output = io.BytesIO()
-                    sf.write(output, audio, rate, format="WAV", subtype="PCM_16")
-                    return output.getvalue()
+                    return await asyncio.to_thread(_pcm_wav, response.content)
                 finally:
                     self.cleanup(item, identity)

@@ -1,4 +1,4 @@
-param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.3.0', [string]$OutputDirectory = (Join-Path $PSScriptRoot 'releases'))
+param([ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.4.0', [string]$OutputDirectory = (Join-Path $PSScriptRoot 'releases'), [string]$RuntimeArchive)
 $ErrorActionPreference = 'Stop'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
@@ -32,7 +32,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $project 'Assets\JuiAI-Terminal.png') -Destination $art
     # Package only executable router inputs. User state and developer environments live alongside them.
     $source = Join-Path $PSScriptRoot '05_Agent-Router'
-    & (Join-Path $PSScriptRoot 'tools\Bundle-Python.ps1') -Source $source -Router $router -Scratch $scratch
+    & (Join-Path $PSScriptRoot 'tools\Bundle-Python.ps1') -Source $source -Router $router -Scratch $scratch -RuntimeArchive $RuntimeArchive
     $captionDir = Join-Path $bundle '04_ASR\System-Captions'
     [void][IO.Directory]::CreateDirectory($captionDir)
     foreach ($file in @('caption_worker.py','caption_engine.py','caption_times.py','speech_filter.py','requirements-capture.txt')) {
@@ -41,7 +41,10 @@ try {
     foreach ($name in @('settings.json','pyproject.toml','uv.lock','configure.py','serve.py','control_mcp.py','mcp_server.py','update_tools.py')) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $router
     }
-    foreach ($entry in @(@('jui','*.py'), @('plugins','*.mjs'))) {
+    foreach ($entry in @(@('jui','*.py'), @('jui','avatar_files.json'), @('plugins','*.mjs'),
+                         @('model_center','*.py'), @('model_center','models.lock.json'),
+                         @('model_center/public','*.html'), @('model_center/public','*.css'),
+                         @('model_center/public','*.js'), @('model_center/public','*.png'))) {
         $from = Join-Path $source $entry[0]
         $to = Join-Path $router $entry[0]
         foreach ($file in Get-ChildItem -LiteralPath $from -File -Recurse -Filter $entry[1]) {

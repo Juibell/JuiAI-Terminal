@@ -1,0 +1,24 @@
+{
+  "ardy": {
+    "fp32/decoder.onnx": 71642198,
+    "fp32/denoiser.onnx": 590701706,
+    "fp32/model.json": 99274,
+    "fp32/text_encoder.onnx": 112430592,
+    "fp32/tokenizer/tokenizer.json": 711649,
+    "fp32/tokenizer/tokenizer_config.json": 593
+  },
+  "gesture": {
+    "streamtalk_speaker2_combined_e0946_cfg3.pt": 284796631,
+    "wavlm/pytorch_model.bin": 1261990257,
+    "wavlm/config.json": 2222,
+    "wavlm/preprocessor_config.json": 214,
+    "upstream/Scripts/FM/ckpt/split/SimpleSpeechModel/best.pt": 52982500,
+    "upstream/Scripts/Common/rest_joint_position.mat": 18128,
+    "upstream/Data/Test/2_scott_0_1_1.npz": 2831524,
+    "upstream/Scripts/FM/Net.py": 22961
+  },
+  "face": {
+    "names.json": 1061,
+    "pretrained_models/lam.onnx": 402247338
+  }
+}

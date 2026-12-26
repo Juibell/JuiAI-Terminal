@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import wave
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 from urllib.error import URLError
@@ -44,7 +45,6 @@ def pcm(p, limit):
 
 
 def gemma(b):
-    model = Path(b["model"])
     content = [
         {
             "type": "text",
@@ -83,6 +83,33 @@ def gemma(b):
                 },
             }
         )
+    model = Path(b["model"])
+    with vision_server(b["llama"], next(model.glob("gemma*.gguf")), next(model.glob("mmproj*.gguf"))) as (url, token):
+        body = {
+            "model": "studio",
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0,
+            "max_tokens": 1536,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        with build_opener(ProxyHandler({})).open(
+            Request(
+                url + "/v1/chat/completions",
+                data=json.dumps(body).encode(),
+                headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+            ),
+            timeout=240,
+        ) as r:
+            choice = json.load(r)["choices"][0]
+        if choice["finish_reason"] == "length":
+            raise ValueError(
+                "Translation exceeded the output limit; use a shorter input"
+            )
+        return choice["message"]["content"]
+
+
+@contextmanager
+def vision_server(server, weights, projection, *, context=4096, disable_reasoning=False, template=None):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -92,14 +119,15 @@ def gemma(b):
     http = build_opener(ProxyHandler({}))
     proc = subprocess.Popen(
         [
-            b["llama"],
+            str(server),
             "--offline",
             "-m",
-            str(next(model.glob("gemma*.gguf"))),
-            "--mmproj",
-            str(next(model.glob("mmproj*.gguf"))),
+            str(weights),
+            *(["--mmproj", str(projection)] if projection else []),
+            *(["--chat-template", template] if template else []),
             "-c",
-            "4096",
+            str(context),
+            *(["--reasoning", "off"] if disable_reasoning else []),
             "-ngl",
             "99",
             "-np",
@@ -124,28 +152,8 @@ def gemma(b):
             except (OSError, URLError):
                 time.sleep(0.5)
         else:
-            raise RuntimeError("Gemma did not start; check available GPU memory")
-        body = {
-            "model": "studio",
-            "messages": [{"role": "user", "content": content}],
-            "temperature": 0,
-            "max_tokens": 1536,
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
-        with http.open(
-            Request(
-                url + "/v1/chat/completions",
-                data=json.dumps(body).encode(),
-                headers=headers,
-            ),
-            timeout=240,
-        ) as r:
-            choice = json.load(r)["choices"][0]
-        if choice["finish_reason"] == "length":
-            raise ValueError(
-                "Translation exceeded the output limit; use a shorter input"
-            )
-        return choice["message"]["content"]
+            raise RuntimeError("Vision model did not start; check available GPU memory")
+        yield url, token
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -256,13 +264,14 @@ def media(b):
         )
         audio = pieces.read(r, b["text"], lang="en" if b["target"] == "eng" else "ja")
         sf.write(out, audio, pieces.RATE, subtype="PCM_24")
-    elif b["tool"] == "image":
+    elif b["tool"] in ("image", "flash"):
         from kandinsky_image_sr import KandinskyImageSRPipeline
         from PIL import Image, ImageOps
 
         with Image.open(b["input_path"]) as src:
-            if src.width * src.height * b["scale"] ** 2 > 32_000_000:
-                raise ValueError("Choose a smaller image or scale (32 MP output limit)")
+            limit = 4_000_000 if b["tool"] == "flash" else 32_000_000
+            if src.width * src.height * b["scale"] ** 2 > limit:
+                raise ValueError(f"Choose a smaller image or scale ({limit // 1_000_000} MP output limit)")
             image = ImageOps.exif_transpose(src).convert("RGB")
         pipe = KandinskyImageSRPipeline.from_pretrained(model, dtype=torch.bfloat16).to(
             "cuda"

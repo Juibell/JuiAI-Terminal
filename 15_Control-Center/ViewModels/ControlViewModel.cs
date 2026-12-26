@@ -49,7 +49,42 @@ public sealed class ControlViewModel : INotifyPropertyChanged
             Conversations.Add(new Choice(item["id"]!.ToString(), prefix + title));
         }
     }
-    public IEnumerable<Choice> ModelChoices(string? capability = null) => State["models"]?.AsArray().Where(m => m?["enabled"]?.GetValue<bool>() == true && (capability == null || m["capabilities"]!.AsArray().Any(x => x?.ToString() == capability))).Select(m => new Choice(m!["id"]!.ToString(), m["name"]!.ToString())) ?? [];
+    public static string Capability(string role) => role switch
+    {
+        "asr" or "tts" or "vision" => role,
+        "openclaw" or "opencode" or "hermes" => "tools",
+        _ => "text"
+    };
+    public string? Binding(string role, string? workspace)
+    {
+        var source = workspace == null ? State["roles"] : State["workspace_roles"]?.AsArray().FirstOrDefault(r => r?["id"]?.ToString() == workspace);
+        return source?[Capability(role) == "tools" ? "agents" : "bindings"]?[role]?.ToString();
+    }
+    public string? EffectiveModel(string role, string? workspace)
+    {
+        var direct = Binding(role, workspace) ?? Binding(role, null);
+        if (!string.IsNullOrEmpty(direct)) return direct;
+        return role switch
+        {
+            "opencode" => EffectiveModel("code", workspace),
+            "hermes" => EffectiveModel("reasoning", workspace),
+            "openclaw" or "code" or "decision" or "reasoning" or "summary" => EffectiveModel("main", workspace),
+            _ => null
+        };
+    }
+    public string ModelName(string? id) => State["models"]?.AsArray().FirstOrDefault(m => m?["id"]?.ToString() == id)?["name"]?.ToString()
+        ?? id ?? Locale.Text("Unconfigured");
+    public IEnumerable<Choice> ModelChoices(string? capability = null, bool source = false)
+    {
+        foreach (var m in State["models"]?.AsArray().OfType<JsonObject>() ?? [])
+        {
+            if (m["enabled"]?.GetValue<bool>() != true || (capability != null && !m["capabilities"]!.AsArray().Any(x => x?.ToString() == capability))) continue;
+            var provider = State["providers"]?.AsArray().FirstOrDefault(p => p?["id"]?.ToString() == m["provider_id"]?.ToString());
+            if (State["providers"] != null && provider?["enabled"]?.GetValue<bool>() != true) continue;
+            var prefix = source ? Locale.Text(provider?["local"]?.GetValue<bool>() == true ? "Local" : "External API") + " · " : "";
+            yield return new Choice(m["id"]!.ToString(), prefix + m["name"] + (source && provider != null ? "  /  " + provider["name"] : ""));
+        }
+    }
     public static string WorkspaceName(JsonNode? workspace, string fallback)
     {
         string? name = workspace?["name"]?.ToString();
